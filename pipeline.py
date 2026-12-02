@@ -10,6 +10,9 @@ import imap_client
 # days per interval
 INTERVAL_DAYS = {"daily": 1, "every_3_days": 3, "weekly": 7}
 
+# mails per ai call
+BATCH_SIZE = 15
+
 
 # one bullet
 def _bullet(text, clean=False):
@@ -86,16 +89,17 @@ def run_for_user(u, preview=False):
 
     # classify batches
     results = []
-    for i in range(0, len(mails), 15):
-        results += ai.analyse_batch(cl, mails[i:i + 15], u.sensitivity, now.date().isoformat())
+    for i in range(0, len(mails), BATCH_SIZE):
+        results += ai.analyse_batch(cl, mails[i:i + BATCH_SIZE], u.sensitivity, now.date().isoformat())
         time.sleep(5)
     by_id = {mail["id"]: mail for mail in mails}
     important = [r for r in results if r["important"]]
 
     # calendar links
-    for r in important:
-        if u.feat_calendar and r.get("event"):
-            r["cal_link"] = calendar_links.event_link(u.calendar_type, r["event"])
+    if u.feat_calendar:
+        for r in important:
+            if r.get("event"):
+                r["cal_link"] = calendar_links.event_link(u.calendar_type, r["event"])
 
     # reply drafts
     drafts = 0

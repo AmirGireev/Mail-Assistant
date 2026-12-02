@@ -8,7 +8,8 @@ import pipeline
 
 # due check
 def is_due(u, now_utc):
-    now = now_utc.astimezone(ZoneInfo(u.timezone))
+    tz = ZoneInfo(u.timezone)
+    now = now_utc.astimezone(tz)
     # too early
     if now.hour < u.send_hour:
         return False
@@ -18,7 +19,7 @@ def is_due(u, now_utc):
     # first run
     if u.last_run is None:
         return True
-    last = u.last_run.astimezone(ZoneInfo(u.timezone))
+    last = u.last_run.astimezone(tz)
     return (now.date() - last.date()).days >= pipeline.INTERVAL_DAYS[u.frequency]
 
 

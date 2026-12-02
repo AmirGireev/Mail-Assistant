@@ -32,6 +32,9 @@ CODE_WORDS = re.compile(
     r"anmeldecode|one[- ]time|einmalpasswort|\botp\b|\b(your|dein|ihr)\w* code", re.I)
 CODE_NUMBER = re.compile(r"\b\d{4,8}\b")
 
+# gemini overload errors
+BUSY_MARKERS = ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "overloaded")
+
 
 # parse json
 def _parse_json(text):
@@ -72,7 +75,7 @@ class GeminiProvider:
                     return r.text
                 except Exception as e:
                     # busy only
-                    if not any(w in str(e) for w in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "overloaded")):
+                    if not any(w in str(e) for w in BUSY_MARKERS):
                         raise
             # wait, retry
             time.sleep(20 * (attempt + 1))
@@ -119,7 +122,7 @@ class ClaudeProvider:
             try:
                 return _parse_json(raw)
             except ValueError:
-                continue
+                pass
         raise RuntimeError("Claude did not return valid JSON")
 
     # text answer

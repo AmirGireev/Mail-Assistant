@@ -75,16 +75,22 @@ def secret_input(label, saved, key):
                          placeholder="•••••••• saved (leave empty to keep)" if saved else "")
 
 
+# saved choice
+def index_of(options, value, default=0):
+    return options.index(value) if value in options else default
+
+
 # store secret
 def autosave_secret(user, attr, value):
-    if value:
-        # skip unchanged
-        try:
-            same = crypto.decrypt(getattr(user, attr)) == value
-        except Exception:
-            same = False
-        if not same:
-            setattr(user, attr, crypto.encrypt(value))
+    if not value:
+        return
+    # skip unchanged
+    try:
+        unchanged = crypto.decrypt(getattr(user, attr)) == value
+    except Exception:
+        unchanged = False
+    if not unchanged:
+        setattr(user, attr, crypto.encrypt(value))
 
 
 # calendar page
@@ -168,6 +174,7 @@ with db.Session() as s:
     if user is None:
         st.session_state.clear()
         st.rerun()
+    assert user is not None
 
     # header
     head, out = st.columns([4, 1])
@@ -211,9 +218,7 @@ with db.Session() as s:
     with tab_notify:
         keys = list(CHANNELS)
         user.notify_channel = st.radio("Send my summary via", keys, format_func=CHANNELS.get,
-                                       index=keys.index(user.notify_channel)
-                                       if user.notify_channel in keys else 0,
-                                       horizontal=True)
+                                       index=index_of(keys, user.notify_channel), horizontal=True)
         with st.expander("How do I set this up?"):
             st.markdown(STEP4A if user.notify_channel == "whatsapp" else STEP4B)
 
@@ -253,20 +258,18 @@ with db.Session() as s:
         # schedule
         freq_keys = list(FREQUENCIES)
         user.frequency = st.selectbox("How often?", freq_keys, format_func=FREQUENCIES.get,
-                                      index=freq_keys.index(user.frequency)
-                                      if user.frequency in freq_keys else 0)
+                                      index=index_of(freq_keys, user.frequency))
         if user.frequency == "weekly":
             user.send_weekday = WEEKDAYS.index(
                 st.selectbox("On which day?", WEEKDAYS, index=int(user.send_weekday or 0)))
         user.send_hour = st.slider("Send at (hour, 0-23)", 0, 23, int(user.send_hour))
-        tz_index = TIMEZONES.index(user.timezone) if user.timezone in TIMEZONES else TIMEZONES.index("Europe/Berlin")
+        tz_index = index_of(TIMEZONES, user.timezone, default=TIMEZONES.index("Europe/Berlin"))
         user.timezone = st.selectbox("Time zone", TIMEZONES, index=tz_index)
 
         # summary style
         mode_keys = list(MODES)
         user.summary_mode = st.radio("Format", mode_keys, format_func=MODES.get,
-                                     index=mode_keys.index(user.summary_mode)
-                                     if user.summary_mode in mode_keys else 0)
+                                     index=index_of(mode_keys, user.summary_mode))
         user.sensitivity = st.select_slider("How strict is the filter?",
                                             ["strict", "normal", "relaxed"], value=user.sensitivity)
         st.caption("Strict = only what clearly needs action. Relaxed = everything except obvious ads. "
@@ -283,9 +286,7 @@ with db.Session() as s:
         if user.feat_calendar:
             cal_keys = list(CALENDARS)
             user.calendar_type = st.radio("Which calendar do you use?", cal_keys, format_func=CALENDARS.get,
-                                          index=cal_keys.index(user.calendar_type)
-                                          if user.calendar_type in cal_keys else 0,
-                                          horizontal=True)
+                                          index=index_of(cal_keys, user.calendar_type), horizontal=True)
             if user.calendar_type == "apple":
                 st.caption("Apple link: opens a small page of this website where you tap "
                            "'Add to Apple Calendar'. Apple has no direct one-click link.")
@@ -297,8 +298,7 @@ with db.Session() as s:
         st.divider()
         prov_keys = list(ai.PROVIDERS)
         user.ai_provider = st.selectbox("AI model", prov_keys, format_func=ai.PROVIDERS.get,
-                                        index=prov_keys.index(user.ai_provider)
-                                        if user.ai_provider in prov_keys else 0)
+                                        index=index_of(prov_keys, user.ai_provider))
         if user.ai_provider == "claude":
             autosave_secret(user, "anthropic_key_enc", secret_input(
                 "Own Anthropic API key (optional, otherwise the shared key is used)",

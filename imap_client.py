@@ -23,6 +23,12 @@ def _body_text(msg):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+# load message
+def _fetch_message(m, msg_id):
+    _, d = m.fetch(msg_id, "(BODY.PEEK[])")
+    return email.message_from_bytes(d[0][1], policy=policy.default)
+
+
 # log in
 def connect(host, port, user, password):
     m = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context())
@@ -55,8 +61,7 @@ def fetch_since(m, since: datetime, folder="INBOX", limit=60):
     ids = data[0].split()[-limit:]
     out = []
     for i in ids:
-        _, d = m.fetch(i, "(BODY.PEEK[])")
-        msg = email.message_from_bytes(d[0][1], policy=policy.default)
+        msg = _fetch_message(m, i)
         # parse date
         try:
             when = parsedate_to_datetime(msg["Date"])
@@ -73,7 +78,7 @@ def fetch_since(m, since: datetime, folder="INBOX", limit=60):
             if fn:
                 atts.append((fn, a.get_content_type(), a.get_payload(decode=True) or b""))
         out.append({
-            "id": str(i.decode()),
+            "id": i.decode(),
             "from": str(msg["From"] or ""),
             "subject": str(msg["Subject"] or ""),
             "date": when,
@@ -92,9 +97,7 @@ def sample_sent(m, n=25):
     _, data = m.search(None, "ALL")
     samples = []
     for i in data[0].split()[-n:]:
-        _, d = m.fetch(i, "(BODY.PEEK[])")
-        msg = email.message_from_bytes(d[0][1], policy=policy.default)
-        txt = _body_text(msg)
+        txt = _body_text(_fetch_message(m, i))
         # cut quotes
         txt = re.split(r"\n(On .* wrote:|Am .* schrieb.*|-----Original)", txt)[0]
         txt = "\n".join(l for l in txt.splitlines() if not l.startswith(">"))

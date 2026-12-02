@@ -16,21 +16,22 @@ def _times(ev):
     return s, e
 
 
+# date stamp (local time)
+def _stamp(dt, all_day):
+    return f"{dt:%Y%m%d}" if all_day else f"{dt:%Y%m%dT%H%M%S}"
+
+
 # escape text
 def _esc(text):
-    bs = chr(92)
-    text = str(text or "").replace(bs, bs + bs).replace(";", bs + ";").replace(",", bs + ",")
-    return text.replace("\r", "").replace("\n", bs + "n")
+    text = str(text or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    return text.replace("\r", "").replace("\n", "\\n")
 
 
 # google link
 def google_link(ev):
     s, e = _times(ev)
-    if ev.get("all_day"):
-        dates = f"{s:%Y%m%d}/{e:%Y%m%d}"
-    else:
-        # local time
-        dates = f"{s:%Y%m%dT%H%M%S}/{e:%Y%m%dT%H%M%S}"
+    all_day = ev.get("all_day")
+    dates = f"{_stamp(s, all_day)}/{_stamp(e, all_day)}"
     q = urlencode({"action": "TEMPLATE", "text": ev["title"], "dates": dates,
                    "location": ev.get("location", "")})
     return "https://calendar.google.com/calendar/render?" + q
@@ -68,11 +69,9 @@ def decode_event(token):
 # ics file
 def make_ics(ev):
     s, e = _times(ev)
-    if ev.get("all_day"):
-        start, end = f"DTSTART;VALUE=DATE:{s:%Y%m%d}", f"DTEND;VALUE=DATE:{e:%Y%m%d}"
-    else:
-        # local time
-        start, end = f"DTSTART:{s:%Y%m%dT%H%M%S}", f"DTEND:{e:%Y%m%dT%H%M%S}"
+    all_day = ev.get("all_day")
+    value = ";VALUE=DATE" if all_day else ""
+    start, end = f"DTSTART{value}:{_stamp(s, all_day)}", f"DTEND{value}:{_stamp(e, all_day)}"
     uid = hashlib.md5(f"{ev['title']}{ev['start']}".encode()).hexdigest() + "@mail-assistant"
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mail Assistant//EN", "BEGIN:VEVENT",
              f"UID:{uid}", f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
