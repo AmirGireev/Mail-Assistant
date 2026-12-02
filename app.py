@@ -69,6 +69,36 @@ STEP4B = """**Telegram (free, official)**
 3. Come back here and click **"2. I pressed Start"**. That's it."""
 
 
+# setup progress
+def mailbox_ready(u):
+    return bool(u.imap_host and u.imap_user and u.imap_password_enc)
+
+
+# next run text
+def schedule_text(u):
+    when = f"{u.send_hour:02d}:00 ({u.timezone})"
+    if u.frequency == "weekly":
+        return f"every {WEEKDAYS[int(u.send_weekday or 0)]} at {when}"
+    return f"{FREQUENCIES.get(u.frequency, 'daily').lower()} at {when}"
+
+
+# status banner
+def show_status(u):
+    todo = []
+    if not mailbox_ready(u):
+        todo.append("**1 · Mailbox**: connect your email account")
+    if not notifier.is_configured(u):
+        todo.append("**2 · Notifications**: choose where the summary should arrive")
+    if todo:
+        st.warning("**Not working yet.** Still to do:\n\n" + "\n".join(f"- {t}" for t in todo)
+                   + "\n\nOpen the tabs below, in order.")
+    elif not u.enabled:
+        st.warning("Setup is complete, but the assistant is **switched off**. Turn on the switch at the top right.")
+    else:
+        st.success(f"**All set.** You get a summary {schedule_text(u)}. "
+                   "Use the **5 · Test** tab to see one right now.")
+
+
 # password field
 def secret_input(label, saved, key):
     return st.text_input(label, type="password", key=key,
@@ -177,18 +207,26 @@ with db.Session() as s:
     assert user is not None
 
     # header
-    head, out = st.columns([4, 1])
+    head, power, out = st.columns([3, 1.3, 1])
     head.title("📬 Mail Assistant")
+    user.enabled = power.toggle("Assistant on", value=user.enabled)
     if out.button("Log out"):
         st.session_state.clear()
         st.rerun()
-    st.caption(f"Logged in as **{user.username}**. Everything you change is saved automatically.")
+    st.caption(f"Logged in as **{user.username}** · Everything you change is saved automatically. "
+               "The assistant reads your inbox, picks out what matters and sends you a short summary.")
+
+    # filled after the tabs
+    status_box = st.container()
 
     tab_mail, tab_notify, tab_set, tab_style, tab_prev = st.tabs(
-        ["Mailbox", "Notifications", "Settings", "My writing style", "Preview"])
+        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Writing style", "5 · Test"])
 
     # ---------------------------------------------------------- mailbox
     with tab_mail:
+        st.subheader("Connect your mailbox")
+        st.caption("**Required.** Choose your provider, create an app password (not your normal password) "
+                   "and enter it below.")
         names = list(PRESETS)
         current = next((n for n in names if PRESETS[n] and PRESETS[n] == user.imap_host),
                        "Other" if user.imap_host else names[0])
@@ -197,7 +235,7 @@ with db.Session() as s:
             st.warning("Outlook.com / Hotmail no longer accept simple passwords over IMAP. "
                        "This needs the optional OAuth step (Step 17).")
         elif provider in HINTS:
-            st.info(HINTS[provider])
+            st.info(f"**How to get the password:** {HINTS[provider]}")
 
         # host choice
         if provider == "Other":
@@ -214,12 +252,26 @@ with db.Session() as s:
             user.imap_host = host.strip()
         autosave_secret(user, "imap_password_enc", new_pw)
 
+        # check login
+        if mailbox_ready(user):
+            st.caption("✅ Mailbox details saved. Check that they work:")
+        if st.button("Test connection", disabled=not mailbox_ready(user)):
+            try:
+                with st.spinner("Connecting..."):
+                    imap_client.connect(user.imap_host, user.imap_port, user.imap_user,
+                                        crypto.decrypt(user.imap_password_enc)).logout()
+                st.success("Connection works ✅ Next: open the **2 · Notifications** tab.")
+            except Exception as e:
+                st.error(f"Could not connect: {e}")
+
     # ---------------------------------------------------- notifications
     with tab_notify:
+        st.subheader("Where should the summary arrive?")
+        st.caption("**Required.** Pick a channel and connect it once. Follow the steps below.")
         keys = list(CHANNELS)
         user.notify_channel = st.radio("Send my summary via", keys, format_func=CHANNELS.get,
                                        index=index_of(keys, user.notify_channel), horizontal=True)
-        with st.expander("How do I set this up?"):
+        with st.expander("Step-by-step guide", expanded=not notifier.is_configured(user)):
             st.markdown(STEP4A if user.notify_channel == "whatsapp" else STEP4B)
 
         # whatsapp
@@ -251,11 +303,25 @@ with db.Session() as s:
             if user.tg_chat_id:
                 st.caption("✅ Telegram is connected")
 
+        # check channel
+        st.divider()
+        ready = notifier.is_configured(user)
+        if ready:
+            st.caption("✅ Channel saved. Check that messages arrive:")
+        if st.button("Send a test message", disabled=not ready):
+            try:
+                notifier.send(user, "✅ Mail Assistant is connected. Your summaries will arrive here.")
+                st.success("Sent. Check your phone.")
+            except Exception as e:
+                st.error(f"Could not send: {e}")
+
     # ------------------------------------------------------- settings
     with tab_set:
-        user.enabled = st.toggle("Assistant on", value=user.enabled)
+        st.subheader("When and what")
+        st.caption("**Optional.** The defaults work. Change them only if you want to.")
 
         # schedule
+        st.markdown("##### When do you want your summary?")
         freq_keys = list(FREQUENCIES)
         user.frequency = st.selectbox("How often?", freq_keys, format_func=FREQUENCIES.get,
                                       index=index_of(freq_keys, user.frequency))
@@ -267,6 +333,8 @@ with db.Session() as s:
         user.timezone = st.selectbox("Time zone", TIMEZONES, index=tz_index)
 
         # summary style
+        st.divider()
+        st.markdown("##### What should be in it?")
         mode_keys = list(MODES)
         user.summary_mode = st.radio("Format", mode_keys, format_func=MODES.get,
                                      index=index_of(mode_keys, user.summary_mode))
@@ -274,12 +342,16 @@ with db.Session() as s:
                                             ["strict", "normal", "relaxed"], value=user.sensitivity)
         st.caption("Strict = only what clearly needs action. Relaxed = everything except obvious ads. "
                    "If you are afraid of missing something, choose relaxed.")
+        user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
+                                            value=user.feat_send_if_empty)
 
         # feature toggles
+        st.divider()
+        st.markdown("##### Extras")
         user.feat_attachments = st.toggle("Read attachments", value=user.feat_attachments)
         user.feat_drafts = st.toggle("Write reply drafts in my style", value=user.feat_drafts)
         if user.feat_drafts and not user.style_profile:
-            st.warning("Drafts need your writing style. Go to the 'My writing style' tab first.")
+            st.warning("Drafts need your writing style. Go to the '4 · Writing style' tab first.")
 
         # calendar choice
         user.feat_calendar = st.toggle("Calendar links", value=user.feat_calendar)
@@ -291,30 +363,29 @@ with db.Session() as s:
                 st.caption("Apple link: opens a small page of this website where you tap "
                            "'Add to Apple Calendar'. Apple has no direct one-click link.")
 
-        user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
-                                            value=user.feat_send_if_empty)
-
         # ai model
-        st.divider()
-        prov_keys = list(ai.PROVIDERS)
-        user.ai_provider = st.selectbox("AI model", prov_keys, format_func=ai.PROVIDERS.get,
-                                        index=index_of(prov_keys, user.ai_provider))
-        if user.ai_provider == "claude":
-            autosave_secret(user, "anthropic_key_enc", secret_input(
-                "Own Anthropic API key (optional, otherwise the shared key is used)",
-                user.anthropic_key_enc, "ak"))
-        else:
-            autosave_secret(user, "gemini_key_enc", secret_input(
-                "Own Gemini API key (optional, otherwise the shared key is used)",
-                user.gemini_key_enc, "gk"))
+        with st.expander("Advanced: AI model and own API key"):
+            prov_keys = list(ai.PROVIDERS)
+            user.ai_provider = st.selectbox("AI model", prov_keys, format_func=ai.PROVIDERS.get,
+                                            index=index_of(prov_keys, user.ai_provider))
+            if user.ai_provider == "claude":
+                autosave_secret(user, "anthropic_key_enc", secret_input(
+                    "Own Anthropic API key (optional, otherwise the shared key is used)",
+                    user.anthropic_key_enc, "ak"))
+            else:
+                autosave_secret(user, "gemini_key_enc", secret_input(
+                    "Own Gemini API key (optional, otherwise the shared key is used)",
+                    user.gemini_key_enc, "gk"))
 
     # --------------------------------------------------- writing style
     with tab_style:
+        st.subheader("Your writing style")
+        st.caption("**Optional.** Only needed if you turned on reply drafts in the Schedule tab.")
         st.write("The assistant reads about 25 of your sent emails once and writes down how you write. "
                  "You can correct the result below. Only this description is stored, not your emails.")
         st.session_state.setdefault("style_text", user.style_profile)
         # learn style
-        if st.button("Learn my style from my Sent folder"):
+        if st.button("Learn my style from my Sent folder", disabled=not mailbox_ready(user)):
             try:
                 with st.spinner("Reading your sent mails..."):
                     m = imap_client.connect(user.imap_host, user.imap_port, user.imap_user,
@@ -333,10 +404,14 @@ with db.Session() as s:
 
     # ----------------------------------------------------------- preview
     with tab_prev:
+        st.subheader("Try it out")
         st.write("Creates a summary right now from the same time window the next real run would use. "
                  "It does not use up that run and does not write any drafts.")
+        setup_done = mailbox_ready(user) and notifier.is_configured(user)
+        if not setup_done:
+            st.warning("Finish steps 1 and 2 first.")
         also_send = st.checkbox("Also send it to me via my notification channel")
-        if st.button("Create a summary now"):
+        if st.button("Create a summary now", type="primary", disabled=not setup_done):
             # save first
             s.commit()
             try:
@@ -353,16 +428,21 @@ with db.Session() as s:
             except Exception as e:
                 st.error(f"Preview failed: {e}")
 
-    # ------------------------------------------------------ delete account
-    with st.expander("Delete my account and data"):
-        st.write("This removes your account, saved settings and stored passwords/keys. "
-                 "To also revoke access at the source, delete the app password in your mail provider.")
-        if st.checkbox("Yes, delete everything"):
-            if st.button("Delete my account now"):
-                s.delete(user)
-                s.commit()
-                st.session_state.clear()
-                st.rerun()
+        # delete account
+        st.divider()
+        with st.expander("Delete my account and data"):
+            st.write("This removes your account, saved settings and stored passwords/keys. "
+                     "To also revoke access at the source, delete the app password in your mail provider.")
+            if st.checkbox("Yes, delete everything"):
+                if st.button("Delete my account now"):
+                    s.delete(user)
+                    s.commit()
+                    st.session_state.clear()
+                    st.rerun()
+
+    # setup status (shown at the top)
+    with status_box:
+        show_status(user)
 
     # auto save
     s.commit()
