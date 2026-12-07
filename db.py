@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, false, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 import config
@@ -46,9 +46,6 @@ class User(Base):
     timezone: Mapped[str] = mapped_column(String(50), default="Europe/Berlin")
     last_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # summary
-    summary_mode: Mapped[str] = mapped_column(String(20), default="short")  # short/per email
-
     # features
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
     feat_send_if_empty: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -69,6 +66,10 @@ class MailAccount(Base):
     login: Mapped[str] = mapped_column(String(200), default="")
     password_enc: Mapped[str] = mapped_column(Text, default="")
 
+    # university mail: only important mails get through
+    uni_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    uni_keep: Mapped[str] = mapped_column(Text, default="", server_default="")  # one rule per line
+
     # all details set
     @property
     def ready(self):
@@ -77,20 +78,25 @@ class MailAccount(Base):
 
 # columns that moved or were removed
 OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile",
-               "feat_calendar", "calendar_type", "sensitivity")
+               "feat_calendar", "calendar_type", "sensitivity", "summary_mode")
 
 # columns added later
-NEW_COLUMNS = ("keep_unsub", "keep_delete")
+NEW_COLUMNS = {
+    "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''"), ("keep_delete", "TEXT NOT NULL DEFAULT ''")],
+    "mail_accounts": [("uni_mode", "BOOLEAN NOT NULL DEFAULT FALSE"), ("uni_keep", "TEXT NOT NULL DEFAULT ''")],
+}
 
 
 # upgrade old database
 def _migrate():
-    have = {c["name"] for c in inspect(engine).get_columns("users")}
     # add new columns
-    for name in NEW_COLUMNS:
-        if name not in have:
-            with engine.begin() as conn:
-                conn.execute(text(f"ALTER TABLE users ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
+    for table, columns in NEW_COLUMNS.items():
+        present = {c["name"] for c in inspect(engine).get_columns(table)}
+        for name, ddl in columns:
+            if name not in present:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+    have = {c["name"] for c in inspect(engine).get_columns("users")}
     old = set(OLD_COLUMNS) & have
     # copy single mailbox over
     if "imap_host" in old:

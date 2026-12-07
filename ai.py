@@ -153,6 +153,7 @@ def analyse_batch(cl, mails, today_iso=""):
         "id": m["id"], "from": m["from"], "subject": m["subject"],
         "bulk_hint": m["bulk_hint"], "text": m["body"][:1500],
         "attachments_text": m.get("att_text", "")[:3000],
+        "must_include": bool(m.get("keep")),
     } for m in mails]
     prompt = f"""You triage emails for a person who hates reading email. Today is {today_iso}.
 Rule: Keep mails from real people, appointments, deadlines, bills, authorities, school/work, deliveries needing action.
@@ -163,21 +164,13 @@ login codes, routine account and security notifications (Google, Apple, Microsof
 Important: mails from a real person to the user, appointments, deadlines, bills and payment demands, authorities,
 school / university / work, contracts, and real fraud such as a suspicious payment.
 An automated mail that needs no action from the user is NOT important. If a mail from a real person is unclear, mark it important.
+Mails with must_include=true are always important=true, never exclude them, just summarize them.
 Answer in the language of each email.
 Return JSON: {{"emails":[{{
   "id": str,
   "important": bool,
   "sender_name": str,
-  "one_sentence": str             // what it is and what (if anything) the user must do
+  "points": [str]                 // 1 or 2 short sentences (never more than 2): what it is, and what the user must do (if anything)
 }}]}}
 Emails: {json.dumps(items, ensure_ascii=False)}"""
     return cl.json(prompt)["emails"]
-
-
-# short overview
-def short_summary(cl, important):
-    lines = "\n".join(f"- {m['sender_name']}: {m['one_sentence']}" for m in important)
-    return cl.text(f"""Write a short overview (max 5 sentences, same language as the notes) of these important emails.
-Put every sentence on its own line. Mention what needs action first.
-No greeting, no bullet characters, no markdown headings.
-{lines}""")

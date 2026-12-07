@@ -19,17 +19,7 @@ import telegram_bot
 st.set_page_config(page_title="Mail Assistant", page_icon="📬")
 
 # mail providers
-PRESETS = {
-    "Gmail": "imap.gmail.com",
-    "GMX": "imap.gmx.net",
-    "web.de": "imap.web.de",
-    "iCloud": "imap.mail.me.com",
-    "Yahoo": "imap.mail.yahoo.com",
-    "IONOS": "imap.ionos.de",
-    "T-Online": "secureimap.t-online.de",
-    "Outlook / Hotmail": "outlook.office365.com",
-    "Other": "",
-}
+PRESETS = imap_client.PRESETS
 
 # provider hints
 HINTS = {
@@ -46,7 +36,6 @@ HINTS = {
 # choice lists
 FREQUENCIES = {"daily": "Daily", "every_3_days": "Every 3 days", "weekly": "Weekly"}
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-MODES = {"short": "Short summary of everything", "per_email": "One sentence per important email"}
 CHANNELS = {"whatsapp": "WhatsApp (CallMeBot)", "telegram": "Telegram"}
 TIMEZONES = sorted(available_timezones())
 
@@ -223,6 +212,22 @@ with db.Session() as s:
                     host = st.text_input("IMAP host", value=acc.host, key=f"{key}_host")
                 else:
                     host = PRESETS[provider]
+
+                # university mail
+                if provider == "Other":
+                    acc.uni_mode = st.checkbox(
+                        "Uni mail", value=acc.uni_mode, key=f"{key}_uni",
+                        help="Only important university mails get through.")
+                    if acc.uni_mode:
+                        st.caption("Always kept: Moodle mails, no-reply mails of your university and mails sent "
+                                   "only to you. Mass mails of your university (e.g. to a student list) are "
+                                   "dropped. Mails from outside the university are sorted by the AI as usual.")
+                        acc.uni_keep = st.text_area(
+                            "Always keep (one per line)", value=acc.uni_keep, height=90, key=f"{key}_unikeep",
+                            placeholder="pruefungsamt\nprof.name",
+                            help="A sender or subject containing one of these words is always kept.")
+                else:
+                    acc.uni_mode = False
                 address = st.text_input("Email address / login", value=acc.login, key=f"{key}_login")
                 new_pw = secret_input("App password", acc.password_enc, f"{key}_pw")
 
@@ -323,12 +328,9 @@ with db.Session() as s:
         tz_index = index_of(TIMEZONES, user.timezone, default=TIMEZONES.index("Europe/Berlin"))
         user.timezone = st.selectbox("Time zone", TIMEZONES, index=tz_index)
 
-        # summary style
+        # summary options
         st.divider()
         st.markdown("##### What should be in it?")
-        mode_keys = list(MODES)
-        user.summary_mode = st.radio("Format", mode_keys, format_func=MODES.get,
-                                     index=index_of(mode_keys, user.summary_mode))
         user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
                                             value=user.feat_send_if_empty)
 

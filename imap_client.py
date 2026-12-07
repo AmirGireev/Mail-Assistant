@@ -4,9 +4,37 @@ import re
 import ssl
 from datetime import datetime, timezone
 from email import policy
-from email.utils import parsedate_to_datetime
+from email.utils import getaddresses, parsedate_to_datetime
 
 from bs4 import BeautifulSoup
+
+
+# mail providers
+PRESETS = {
+    "Gmail": "imap.gmail.com",
+    "GMX": "imap.gmx.net",
+    "web.de": "imap.web.de",
+    "iCloud": "imap.mail.me.com",
+    "Yahoo": "imap.mail.yahoo.com",
+    "IONOS": "imap.ionos.de",
+    "T-Online": "secureimap.t-online.de",
+    "Outlook / Hotmail": "outlook.office365.com",
+    "Other": "",
+}
+
+
+# short provider name of a host
+def provider_name(host):
+    for name, h in PRESETS.items():
+        if h and h == host.strip().lower():
+            return name.split(" /")[0]
+    return "Other"
+
+
+# unique names: Gmail 1, Gmail 2, Other
+def account_labels(accounts):
+    names = [provider_name(a.host) for a in accounts]
+    return [f"{n} {names[:i + 1].count(n)}" if names.count(n) > 1 else n for i, n in enumerate(names)]
 
 
 # plain body
@@ -19,6 +47,11 @@ def _body_text(msg):
     if part.get_content_type() == "text/html":
         text = BeautifulSoup(text, "html.parser").get_text("\n")
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+# addresses of a header
+def _addresses(msg, name):
+    return [a.lower() for _, a in getaddresses([str(h) for h in msg.get_all(name, [])]) if a]
 
 
 # load message
@@ -62,6 +95,9 @@ def fetch_since(m, since: datetime, folder="INBOX", limit=60):
         out.append({
             "id": i.decode(),
             "from": str(msg["From"] or ""),
+            "to": _addresses(msg, "To"),
+            "cc": _addresses(msg, "Cc"),
+            "list_id": bool(msg["List-Id"]) or (msg["Precedence"] or "").lower() in ("bulk", "list"),
             "subject": str(msg["Subject"] or ""),
             "date": when,
             "body": _body_text(msg),
