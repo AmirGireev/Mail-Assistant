@@ -20,7 +20,7 @@ import telegram_bot
 # page setup
 st.set_page_config(page_title="Mail Assistant", page_icon="📬")
 
-# hide the toolbar at the top right
+# hide toolbar
 st.markdown("""<style>
 [data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"],
 [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], #MainMenu {display: none !important;}
@@ -118,7 +118,15 @@ def autosave_secret(user, attr, value):
         setattr(user, attr, crypto.encrypt(value))
 
 
-# find user, case does not matter
+# keep sender
+def keep_button(col, s, user, addr):
+    if col.button("Keep", key=f"keep_{addr}"):
+        user.keep_unsub = cleanup.add_rule(user.keep_unsub, addr)
+        s.commit()
+        st.rerun()
+
+
+# find user
 def find_user(s, name):
     name = name.strip()
     exact = s.query(db.User).filter_by(username=name).first()
@@ -207,7 +215,7 @@ with db.Session() as s:
     st.caption(f"Logged in as **{user.username}** · "
                "The assistant reads your inbox, picks out what matters and sends you a short summary.")
 
-    # filled after the tabs
+    # status placeholder
     status_box = st.container()
 
     tab_mail, tab_notify, tab_set, tab_clean = st.tabs(
@@ -218,7 +226,7 @@ with db.Session() as s:
         st.subheader("Connect your mailboxes")
         st.caption("**Required.** Add one or more mailboxes. For each one choose the provider, "
                    "create an app password (not your normal password) and enter it below.")
-        # always show one form
+        # at least one
         if not user.accounts:
             user.accounts.append(db.MailAccount())
             s.commit()
@@ -235,14 +243,9 @@ with db.Session() as s:
                 elif provider in HINTS:
                     st.info(f"**How to get the password:** {HINTS[provider]}")
 
-                # host choice
+                # host, uni mail
                 if provider == "Other":
                     host = st.text_input("IMAP host", value=acc.host, key=f"{key}_host")
-                else:
-                    host = PRESETS[provider]
-
-                # university mail
-                if provider == "Other":
                     acc.uni_mode = st.checkbox(
                         "Uni mail", value=acc.uni_mode, key=f"{key}_uni",
                         help="Only important university mails get through.")
@@ -252,6 +255,7 @@ with db.Session() as s:
                             placeholder="pruefungsamt\nprof.name",
                             help="A sender or subject containing one of these words is always kept.")
                 else:
+                    host = PRESETS[provider]
                     acc.uni_mode = False
                 address = st.text_input("Email address / login", value=acc.login, key=f"{key}_login")
                 new_pw = secret_input("App password", acc.password_enc, f"{key}_pw")
@@ -259,7 +263,7 @@ with db.Session() as s:
                 # auto save
                 acc.port = 993
                 acc.login = address.strip()
-                if address.strip():
+                if acc.login:
                     acc.host = host.strip()
                 autosave_secret(acc, "password_enc", new_pw)
 
@@ -365,16 +369,12 @@ with db.Session() as s:
         tz_index = index_of(TIMEZONES, user.timezone, default=TIMEZONES.index("Europe/Berlin"))
         user.timezone = st.selectbox("Time zone", TIMEZONES, index=tz_index)
 
-        # summary options
-        st.divider()
-        st.markdown("##### What should be in it?")
-        user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
-                                            value=user.feat_send_if_empty)
-
         # feature toggles
         st.divider()
         st.markdown("##### Extras")
         user.feat_attachments = st.toggle("Read attachments", value=user.feat_attachments)
+        user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
+                                            value=user.feat_send_if_empty)
 
         # ai model
         with st.expander("Advanced: AI model and own API key"):
@@ -408,11 +408,10 @@ with db.Session() as s:
                 st.caption(f"Your last scan was on {last.astimezone(tz):%d.%m.%Y at %H:%M}. "
                            "Everything that arrived since then is scanned.")
             else:
-                st.caption("You have not scanned yet, so the whole inbox is scanned (up to the maximum below).")
+                st.caption("You have not scanned yet, so the whole inbox is scanned (up to 5000 mails).")
         else:
             day = st.date_input("Scan mails since", value=date.today() - timedelta(days=30), max_value=date.today())
             since = datetime.combine(day, dtime.min, tzinfo=tz)
-        limit = st.number_input("Scan at most this many mails", min_value=1, max_value=5000, value=5000, step=100)
 
         if st.button("Scan my inbox", disabled=not mailbox_ready(user)):
             started = datetime.now(timezone.utc)
@@ -422,11 +421,8 @@ with db.Session() as s:
                     if not acc.ready:
                         continue
                     try:
-                        m = imap_client.connect(acc.host, acc.port, acc.login, crypto.decrypt(acc.password_enc))
-                        try:
-                            rows, skipped = cleanup.scan_inbox(m, int(limit), since)
-                        finally:
-                            m.logout()
+                        with imap_client.open_account(acc) as m:
+                            rows, skipped = cleanup.scan_inbox(m, since)
                     except Exception as e:
                         errors.append(f"Could not read {acc.login}: {e}")
                         continue
@@ -435,9 +431,9 @@ with db.Session() as s:
                     found += rows
                     cut += skipped
             if cut:
-                errors.append(f"{cut} older mails were not scanned because of the maximum. "
+                errors.append(f"{cut} older mails were not scanned (limit 5000). "
                               "The last-scan time was not moved. Scan again from a later date to cover the rest.")
-            # only a complete scan moves the last-scan time
+            # save scan time
             if not errors:
                 user.last_scan = started
                 s.commit()
@@ -450,7 +446,7 @@ with db.Session() as s:
         if scan is None:
             st.info("Click **Scan my inbox** first. It only reads headers (sender, subject), no mail text.")
 
-        # senders the user wants to keep, saved
+        # kept senders
         rules = cleanup.parse_rules(user.keep_unsub)
         if rules:
             with st.expander(f"Kept senders ({len(rules)})"):
@@ -467,29 +463,27 @@ with db.Session() as s:
             targets = [t for t in cleanup.unsub_targets(scan, rules) if t["from"] not in done]
             result = st.session_state.get("unsub_result", [])
             failed = {r["from"]: r for r in result if not r["ok"]}
-            auto = [t for t in targets if t["method"] == "one-click" and t["from"] not in failed]
-            manual = []
+            auto, manual = [], []
             for t in targets:
-                if t not in auto:
+                if t["method"] == "one-click" and t["from"] not in failed:
+                    auto.append(t)
+                else:
                     why = failed.get(t["from"], {}).get("info")
                     how = f"link (automatic failed: {why})" if why else t["method"]
                     manual.append({**t, "method": how})
             st.write(f"**{len(targets)}** senders with an unsubscribe option: "
                      f"{len(auto)} can be cancelled automatically, {len(manual)} need a click from you.")
-            if result and any(r["ok"] for r in result):
+            if any(r["ok"] for r in result):
                 st.success(f"Unsubscribed from {sum(r['ok'] for r in result)} senders.")
 
-            # automatic: one row per sender, Keep takes it out of the list for good
+            # automatic senders
             if auto:
                 st.caption("Click **Keep** next to a sender you want to stay subscribed to.")
                 for t in auto:
                     name, count, keep = st.columns([5, 1, 1])
                     name.text(t["from"])
                     count.caption(f"{t['count']} mails")
-                    if keep.button("Keep", key=f"keep_{t['key']}"):
-                        user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
-                        s.commit()
-                        st.rerun()
+                    keep_button(keep, s, user, t["key"])
                 delete = st.checkbox("Also delete all mails from these senders (moves them to the trash)",
                                      key="unsub_delete")
                 label = f"Unsubscribe from {len(auto)} senders" + (" and delete their mails" if delete else "")
@@ -497,7 +491,7 @@ with db.Session() as s:
                     with st.spinner("Unsubscribing..."):
                         result = cleanup.unsubscribe_all(auto)
                     notes = []
-                    # only for senders that really accepted the unsubscribe
+                    # trash mails
                     if delete:
                         by_acc = {}
                         for r in result:
@@ -512,33 +506,25 @@ with db.Session() as s:
                                 if acc is None:
                                     continue
                                 try:
-                                    m = imap_client.connect(acc.host, acc.port, acc.login,
-                                                            crypto.decrypt(acc.password_enc))
-                                    try:
+                                    with imap_client.open_account(acc) as m:
                                         moved += cleanup.trash_from_senders(m, addrs)
-                                    finally:
-                                        m.logout()
                                 except Exception as e:
                                     notes.append(("error", f"Could not move mails of {acc.login}: {e}"))
                         notes.append(("success", f"Moved {moved} mails to the trash."))
-                    st.session_state["unsub_notes"] = notes
-                    st.session_state["unsub_result"] = result
-                    st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
+                    st.session_state.update(unsub_notes=notes, unsub_result=result,
+                                            unsub_done=done | {r["from"] for r in result if r["ok"]})
                     st.rerun()
 
-            # manual: open the link yourself
+            # manual links
             if manual:
                 st.caption("Open these yourself:")
                 for t in manual[:50]:
                     name, link, keep = st.columns([5, 1, 1])
                     name.text(f"{t['from']} ({t['method']})")
                     link.link_button("Open", t["url"])
-                    if keep.button("Keep", key=f"keep_{t['key']}"):
-                        user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
-                        s.commit()
-                        st.rerun()
+                    keep_button(keep, s, user, t["key"])
 
-    # setup status (shown at the top)
+    # setup status
     with status_box:
         show_status(user)
 

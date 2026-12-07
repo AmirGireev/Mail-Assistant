@@ -51,7 +51,7 @@ class User(Base):
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
     feat_send_if_empty: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    # unsubscribe: one keep rule per line
+    # unsubscribe keeps
     keep_unsub: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
@@ -66,9 +66,9 @@ class MailAccount(Base):
     login: Mapped[str] = mapped_column(String(200), default="")
     password_enc: Mapped[str] = mapped_column(Text, default="")
 
-    # university mail: only important mails get through
+    # university mail
     uni_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    uni_keep: Mapped[str] = mapped_column(Text, default="", server_default="")  # one rule per line
+    uni_keep: Mapped[str] = mapped_column(Text, default="", server_default="")  # one per line
 
     # all details set
     @property
@@ -76,7 +76,7 @@ class MailAccount(Base):
         return bool(self.host and self.login and self.password_enc)
 
 
-# columns that moved or were removed
+# removed columns
 OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile",
                "feat_calendar", "calendar_type", "sensitivity", "summary_mode",
                "keep_delete")
@@ -99,14 +99,14 @@ def _migrate():
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
     have = {c["name"] for c in inspect(engine).get_columns("users")}
     old = set(OLD_COLUMNS) & have
-    # copy single mailbox over
+    # copy mailbox
     if "imap_host" in old:
         with engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO mail_accounts (user_id, host, port, login, password_enc) "
                 "SELECT id, imap_host, imap_port, imap_user, imap_password_enc FROM users "
                 "WHERE imap_host <> '' AND id NOT IN (SELECT user_id FROM mail_accounts)"))
-    # old columns would block new users (NOT NULL)
+    # drop old
     for name in old:
         with engine.begin() as conn:
             conn.execute(text(f"ALTER TABLE users DROP COLUMN {name}"))
