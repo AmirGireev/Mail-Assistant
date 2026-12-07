@@ -15,11 +15,16 @@ import crypto
 import db
 import imap_client
 import notifier
-import pipeline
 import telegram_bot
 
 # page setup
 st.set_page_config(page_title="Mail Assistant", page_icon="📬")
+
+# hide the toolbar at the top right
+st.markdown("""<style>
+[data-testid="stToolbar"], [data-testid="stHeader"], [data-testid="stDecoration"],
+[data-testid="stMainMenu"], [data-testid="stAppDeployButton"], #MainMenu {display: none !important;}
+</style>""", unsafe_allow_html=True)
 
 # mail providers
 PRESETS = imap_client.PRESETS
@@ -86,8 +91,7 @@ def show_status(u):
     elif not u.enabled:
         st.warning("Setup is complete, but the assistant is **switched off**. Turn on the switch at the top right.")
     else:
-        st.success(f"**All set.** You get a summary {schedule_text(u)}. "
-                   "Use the **5 · Test** tab to see one right now.")
+        st.success(f"**All set.** You get a summary {schedule_text(u)}.")
 
 
 # password field
@@ -185,20 +189,29 @@ with db.Session() as s:
     assert user is not None
 
     # header
-    head, power, out = st.columns([3, 1.3, 1])
+    head, power, out, gone = st.columns([2.2, 1.3, 1, 1.6])
     head.title("📬 Mail Assistant")
     user.enabled = power.toggle("Assistant on", value=user.enabled)
     if out.button("Log out"):
         st.session_state.clear()
         st.rerun()
-    st.caption(f"Logged in as **{user.username}** · Everything you change is saved automatically. "
+    with gone.popover("🗑️ Delete account"):
+        st.write("This removes your account, saved settings and stored passwords/keys. "
+                 "To also revoke access at the source, delete the app password in your mail provider.")
+        if st.checkbox("Yes, delete everything"):
+            if st.button("Delete my account now"):
+                s.delete(user)
+                s.commit()
+                st.session_state.clear()
+                st.rerun()
+    st.caption(f"Logged in as **{user.username}** · "
                "The assistant reads your inbox, picks out what matters and sends you a short summary.")
 
     # filled after the tabs
     status_box = st.container()
 
-    tab_mail, tab_notify, tab_set, tab_clean, tab_prev = st.tabs(
-        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Unsubscribe", "5 · Test"])
+    tab_mail, tab_notify, tab_set, tab_clean = st.tabs(
+        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Unsubscribe"])
 
     # ---------------------------------------------------------- mailbox
     with tab_mail:
@@ -253,7 +266,12 @@ with db.Session() as s:
                 # check login
                 if acc.ready:
                     st.caption("✅ Mailbox details saved. Check that they work:")
-                test, remove = st.columns(2)
+                test, notify, remove = st.columns([1, 1.3, 1])
+                can_notify = notifier.is_configured(user)
+                also_notify = notify.checkbox(
+                    "Also send notification", key=f"{key}_notify", disabled=not can_notify,
+                    help="Sends a short message to your notification channel."
+                    if can_notify else "Set up the 2 · Notifications tab first.")
                 if test.button("Test connection", key=f"{key}_test", disabled=not acc.ready):
                     try:
                         with st.spinner("Connecting..."):
@@ -262,6 +280,13 @@ with db.Session() as s:
                         st.success("Connection works ✅ Next: open the **2 · Notifications** tab.")
                     except Exception as e:
                         st.error(f"Could not connect: {e}")
+                    else:
+                        if also_notify and can_notify:
+                            try:
+                                notifier.send(user, f"✅ Mail Assistant: mailbox {acc.login} is connected.")
+                                st.success("Notification sent. Check your phone.")
+                            except Exception as e:
+                                st.error(f"Connected, but the notification could not be sent: {e}")
                 if len(user.accounts) > 1 and remove.button("Remove this mailbox", key=f"{key}_remove"):
                     user.accounts.remove(acc)
                     s.commit()
@@ -512,44 +537,6 @@ with db.Session() as s:
                         user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
                         s.commit()
                         st.rerun()
-
-    # ----------------------------------------------------------- preview
-    with tab_prev:
-        st.subheader("Try it out")
-        st.write("Creates a summary right now from the same time window the next real run would use. "
-                 "It does not use up that run.")
-        setup_done = mailbox_ready(user) and notifier.is_configured(user)
-        if not setup_done:
-            st.warning("Finish steps 1 and 2 first.")
-        also_send = st.checkbox("Also send it to me via my notification channel")
-        if st.button("Create a summary now", type="primary", disabled=not setup_done):
-            # save first
-            s.commit()
-            try:
-                with st.spinner("Reading and summarising your mails... this can take a minute"):
-                    text = pipeline.run_for_user(user)
-                if text:
-                    with st.container(border=True):
-                        st.markdown(text.replace("\n", "  \n"))
-                    if also_send:
-                        notifier.send(user, text)
-                        st.success("Sent")
-                else:
-                    st.info("Nothing important found in this period.")
-            except Exception as e:
-                st.error(f"Preview failed: {e}")
-
-        # delete account
-        st.divider()
-        with st.expander("Delete my account and data"):
-            st.write("This removes your account, saved settings and stored passwords/keys. "
-                     "To also revoke access at the source, delete the app password in your mail provider.")
-            if st.checkbox("Yes, delete everything"):
-                if st.button("Delete my account now"):
-                    s.delete(user)
-                    s.commit()
-                    st.session_state.clear()
-                    st.rerun()
 
     # setup status (shown at the top)
     with status_box:
