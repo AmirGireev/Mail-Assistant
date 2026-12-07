@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 
 import ai
 import attachments
-import calendar_links
 import crypto
 import imap_client
 
@@ -50,19 +49,10 @@ def format_digest(u, important, failed, cl):
         for sentence in ai.short_summary(cl, important).splitlines():
             if sentence.strip():
                 lines.append(_bullet(sentence, clean=True))
-        events = [r for r in important if r.get("cal_link")]
-        if events:
-            lines += ["", "📅 *Add to calendar*"]
-            for r in events:
-                lines.append(f"• {r['event']['title']}")
-                lines.append(r["cal_link"])
     # per email
     else:
         for r in important:
             lines.append(_bullet(f"*{r['sender_name']}*: {r['one_sentence']}"))
-            if r.get("cal_link"):
-                lines.append("   📅 Add to calendar:")
-                lines.append("   " + r["cal_link"])
 
     # failed mailboxes
     if failed:
@@ -113,15 +103,9 @@ def run_for_user(u):
     # classify batches
     results = []
     for i in range(0, len(mails), BATCH_SIZE):
-        results += ai.analyse_batch(cl, mails[i:i + BATCH_SIZE], u.sensitivity, now.date().isoformat())
+        results += ai.analyse_batch(cl, mails[i:i + BATCH_SIZE], now.date().isoformat())
         time.sleep(5)
     important = [r for r in results if r["important"]]
-
-    # calendar links
-    if u.feat_calendar:
-        for r in important:
-            if r.get("event"):
-                r["cal_link"] = calendar_links.event_link(u.calendar_type, r["event"])
 
     # build text
     text = format_digest(u, important, failed, cl)

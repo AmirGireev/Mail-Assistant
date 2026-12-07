@@ -15,13 +15,6 @@ PROVIDERS = {
     "claude": "Claude Haiku 5.5 (paid)",
 }
 
-# filter rules
-SENSITIVITY = {
-    "strict": "Only keep mails that clearly require action or contain time-sensitive/financial/legal/personal information.",
-    "normal": "Keep mails from real people, appointments, deadlines, bills, authorities, school/work, deliveries needing action.",
-    "relaxed": "Keep everything except obvious advertising and automated notifications.",
-}
-
 # noise senders
 NOISE_SENDERS = ("accounts.google.com", "linkedin.com", "xing.com", "indeed.com", "glassdoor.com",
                  "stepstone.de", "facebookmail.com", "instagram.com", "pinterest.com", "quora.com", "medium.com")
@@ -155,14 +148,14 @@ def is_noise(mail):
 
 
 # sort mails
-def analyse_batch(cl, mails, sensitivity="normal", today_iso=""):
+def analyse_batch(cl, mails, today_iso=""):
     items = [{
         "id": m["id"], "from": m["from"], "subject": m["subject"],
         "bulk_hint": m["bulk_hint"], "text": m["body"][:1500],
         "attachments_text": m.get("att_text", "")[:3000],
     } for m in mails]
     prompt = f"""You triage emails for a person who hates reading email. Today is {today_iso}.
-Rule: {SENSITIVITY[sensitivity]}
+Rule: Keep mails from real people, appointments, deadlines, bills, authorities, school/work, deliveries needing action.
 NOT important, always exclude: newsletters, marketing and promotions, social-media and job-platform notifications
 (LinkedIn, Xing, Indeed, job alerts, "someone viewed your profile"), automatic digests, verification / confirmation /
 login codes, routine account and security notifications (Google, Apple, Microsoft: "security alert", "new sign-in",
@@ -175,9 +168,7 @@ Return JSON: {{"emails":[{{
   "id": str,
   "important": bool,
   "sender_name": str,
-  "one_sentence": str,            // what it is and what (if anything) the user must do
-  "event": null | {{"title": str, "start": "YYYY-MM-DDTHH:MM:SS", "end": "YYYY-MM-DDTHH:MM:SS or null",
-                    "all_day": bool, "location": str}}   // only for real appointments/deadlines with a concrete date
+  "one_sentence": str             // what it is and what (if anything) the user must do
 }}]}}
 Emails: {json.dumps(items, ensure_ascii=False)}"""
     return cl.json(prompt)["emails"]

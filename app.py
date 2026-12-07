@@ -6,7 +6,7 @@ import streamlit as st
 from sqlalchemy.exc import IntegrityError
 
 import ai
-import calendar_links
+import cleanup
 import config
 import crypto
 import db
@@ -48,7 +48,6 @@ FREQUENCIES = {"daily": "Daily", "every_3_days": "Every 3 days", "weekly": "Week
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 MODES = {"short": "Short summary of everything", "per_email": "One sentence per important email"}
 CHANNELS = {"whatsapp": "WhatsApp (CallMeBot)", "telegram": "Telegram"}
-CALENDARS = {"google": "Google Calendar", "apple": "Apple Calendar (iPhone / Mac)"}
 TIMEZONES = sorted(available_timezones())
 
 # whatsapp guide
@@ -96,7 +95,7 @@ def show_status(u):
         st.warning("Setup is complete, but the assistant is **switched off**. Turn on the switch at the top right.")
     else:
         st.success(f"**All set.** You get a summary {schedule_text(u)}. "
-                   "Use the **4 · Test** tab to see one right now.")
+                   "Use the **5 · Test** tab to see one right now.")
 
 
 # password field
@@ -121,25 +120,6 @@ def autosave_secret(user, attr, value):
         unchanged = False
     if not unchanged:
         setattr(user, attr, crypto.encrypt(value))
-
-
-# calendar page
-def calendar_page(token):
-    st.title("📅 Add to calendar")
-    try:
-        ev = calendar_links.decode_event(token)
-    except Exception:
-        st.error("This calendar link is not valid.")
-        return
-    start, end = calendar_links._times(ev)
-    st.subheader(ev["title"])
-    st.write(f"🗓️ {start:%A, %d %B %Y}" if ev["all_day"] else f"🗓️ {start:%A, %d %B %Y, %H:%M} – {end:%H:%M}")
-    if ev["location"]:
-        st.write(f"📍 {ev['location']}")
-    st.download_button("Add to Apple Calendar", calendar_links.make_ics(ev),
-                       file_name="event.ics", mime="text/calendar", type="primary")
-    st.caption("On iPhone / Mac, open the downloaded file and tap **Add**.")
-    st.link_button("Use Google Calendar instead", calendar_links.google_link(ev))
 
 
 # login page
@@ -187,12 +167,6 @@ def login_box():
                     st.error("That username is taken")
 
 
-# calendar route
-cal_token = st.query_params.get("cal")
-if cal_token:
-    calendar_page(cal_token)
-    st.stop()
-
 # login gate
 if "uid" not in st.session_state:
     login_box()
@@ -219,8 +193,8 @@ with db.Session() as s:
     # filled after the tabs
     status_box = st.container()
 
-    tab_mail, tab_notify, tab_set, tab_prev = st.tabs(
-        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Test"])
+    tab_mail, tab_notify, tab_set, tab_clean, tab_prev = st.tabs(
+        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Cleanup", "5 · Test"])
 
     # ---------------------------------------------------------- mailbox
     with tab_mail:
@@ -355,10 +329,6 @@ with db.Session() as s:
         mode_keys = list(MODES)
         user.summary_mode = st.radio("Format", mode_keys, format_func=MODES.get,
                                      index=index_of(mode_keys, user.summary_mode))
-        user.sensitivity = st.select_slider("How strict is the filter?",
-                                            ["strict", "normal", "relaxed"], value=user.sensitivity)
-        st.caption("Strict = only what clearly needs action. Relaxed = everything except obvious ads. "
-                   "If you are afraid of missing something, choose relaxed.")
         user.feat_send_if_empty = st.toggle("Message me even if nothing is important",
                                             value=user.feat_send_if_empty)
 
@@ -366,16 +336,6 @@ with db.Session() as s:
         st.divider()
         st.markdown("##### Extras")
         user.feat_attachments = st.toggle("Read attachments", value=user.feat_attachments)
-
-        # calendar choice
-        user.feat_calendar = st.toggle("Calendar links", value=user.feat_calendar)
-        if user.feat_calendar:
-            cal_keys = list(CALENDARS)
-            user.calendar_type = st.radio("Which calendar do you use?", cal_keys, format_func=CALENDARS.get,
-                                          index=index_of(cal_keys, user.calendar_type), horizontal=True)
-            if user.calendar_type == "apple":
-                st.caption("Apple link: opens a small page of this website where you tap "
-                           "'Add to Apple Calendar'. Apple has no direct one-click link.")
 
         # ai model
         with st.expander("Advanced: AI model and own API key"):
@@ -390,6 +350,122 @@ with db.Session() as s:
                 autosave_secret(user, "gemini_key_enc", secret_input(
                     "Own Gemini API key (optional, otherwise the shared key is used)",
                     user.gemini_key_enc, "gk"))
+
+    # ---------------------------------------------------------- cleanup
+    with tab_clean:
+        st.subheader("Clean up your inbox")
+        st.caption("**Optional.** Cancel newsletters and ads, and clear out useless mails. Nothing happens "
+                   "until you confirm. Deleted mails go to the trash folder, they are not erased for good.")
+        if msg := st.session_state.pop("clean_msg", None):
+            st.success(msg)
+        limit = st.number_input("How many of the newest inbox mails should be checked?",
+                                min_value=50, max_value=5000, value=500, step=50)
+        if st.button("Scan my inbox", disabled=not mailbox_ready(user)):
+            found, errors = [], []
+            with st.spinner("Reading mail headers..."):
+                for acc in user.accounts:
+                    if not acc.ready:
+                        continue
+                    try:
+                        m = imap_client.connect(acc.host, acc.port, acc.login, crypto.decrypt(acc.password_enc))
+                        try:
+                            rows = cleanup.scan_inbox(m, int(limit))
+                        finally:
+                            m.logout()
+                    except Exception as e:
+                        errors.append(f"Could not read {acc.login}: {e}")
+                        continue
+                    for r in rows:
+                        r["acc"], r["login"] = acc.id, acc.login
+                    found += rows
+            st.session_state.update(scan=found, scan_errors=errors, unsub_done=set(), unsub_result=[])
+        for err in st.session_state.get("scan_errors", []):
+            st.error(err)
+        scan = st.session_state.get("scan")
+        if scan is None:
+            st.info("Click **Scan my inbox** first. It only reads headers (sender, subject), no mail text.")
+
+        col_unsub, col_del = st.columns(2)
+
+        # unsubscribe
+        with col_unsub:
+            st.markdown("##### 🔕 Unsubscribe")
+            st.caption("Cancels newsletters, ads and similar mailings via the unsubscribe link in the mails.")
+            user.keep_unsub = st.text_area(
+                "Keep these (one per line)", value=user.keep_unsub, height=110, key="keep_unsub",
+                placeholder="amazon\nuni-newsletter",
+                help="A sender or subject containing one of these words is NOT cancelled.")
+            if scan is not None:
+                done = st.session_state.get("unsub_done", set())
+                targets = [t for t in cleanup.unsub_targets(scan, cleanup.parse_rules(user.keep_unsub))
+                           if t["from"] not in done]
+                result = st.session_state.get("unsub_result", [])
+                failed = {r["from"]: r for r in result if not r["ok"]}
+                auto = [t for t in targets if t["method"] == "one-click" and t["from"] not in failed]
+                manual = []
+                for t in targets:
+                    if t not in auto:
+                        why = failed.get(t["from"], {}).get("info")
+                        how = f"link (automatic failed: {why})" if why else t["method"]
+                        manual.append({**t, "method": how})
+                st.write(f"**{len(targets)}** senders with an unsubscribe option: "
+                         f"{len(auto)} can be cancelled automatically, {len(manual)} need a click from you.")
+                if result and any(r["ok"] for r in result):
+                    st.success(f"Unsubscribed from {sum(r['ok'] for r in result)} senders.")
+                if auto:
+                    st.dataframe([{"Sender": t["from"], "Mails": t["count"]} for t in auto],
+                                 hide_index=True, width="stretch")
+                    if st.button(f"Unsubscribe from {len(auto)} senders"):
+                        with st.spinner("Unsubscribing..."):
+                            result = cleanup.unsubscribe_all(auto)
+                        st.session_state["unsub_result"] = result
+                        st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
+                        st.rerun()
+                if manual:
+                    st.caption("Open these yourself:")
+                    st.dataframe([{"Sender": t["from"], "How": t["method"], "Link": t["url"]} for t in manual[:50]],
+                                 hide_index=True, width="stretch",
+                                 column_config={"Link": st.column_config.LinkColumn("Link")})
+
+        # delete
+        with col_del:
+            st.markdown("##### 🗑️ Delete useless mails")
+            st.caption("Moves newsletters, ads, login codes and social-media notifications to the trash. "
+                       "Starred mails are never touched.")
+            user.keep_delete = st.text_area(
+                "Keep these (one per line)", value=user.keep_delete, height=110, key="keep_delete",
+                placeholder="invoice\nbank",
+                help="A sender or subject containing one of these words is NOT deleted.")
+            if scan is not None:
+                doomed = cleanup.delete_candidates(scan, cleanup.parse_rules(user.keep_delete))
+                st.write(f"**{len(doomed)}** of {len(scan)} scanned mails look useless.")
+                if doomed:
+                    st.dataframe([{"From": r["from"], "Subject": r["subject"], "Mailbox": r["login"]}
+                                  for r in doomed[:200]], hide_index=True, width="stretch")
+                    if len(doomed) > 200:
+                        st.caption("Only the first 200 are shown, all of them will be moved.")
+                    sure = st.checkbox(f"Yes, move these {len(doomed)} mails to the trash")
+                    if st.button("Move to trash", disabled=not sure):
+                        accounts = {a.id: a for a in user.accounts}
+                        moved, errors = set(), []
+                        with st.spinner("Moving..."):
+                            for acc_id in {r["acc"] for r in doomed}:
+                                acc, part = accounts.get(acc_id), [r for r in doomed if r["acc"] == acc_id]
+                                try:
+                                    m = imap_client.connect(acc.host, acc.port, acc.login,
+                                                            crypto.decrypt(acc.password_enc))
+                                    try:
+                                        cleanup.move_to_trash(m, part)
+                                    finally:
+                                        m.logout()
+                                    moved |= {(r["acc"], r["uid"]) for r in part}
+                                except Exception as e:
+                                    errors.append(f"{acc.login if acc else acc_id}: {e}")
+                        st.session_state["scan"] = [r for r in scan if (r["acc"], r["uid"]) not in moved]
+                        st.session_state["scan_errors"] = [f"Could not move mails of {e}" for e in errors]
+                        if moved:
+                            st.session_state["clean_msg"] = f"Moved {len(moved)} mails to the trash."
+                        st.rerun()
 
     # ----------------------------------------------------------- preview
     with tab_prev:

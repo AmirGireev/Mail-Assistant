@@ -48,13 +48,14 @@ class User(Base):
 
     # summary
     summary_mode: Mapped[str] = mapped_column(String(20), default="short")  # short/per email
-    sensitivity: Mapped[str] = mapped_column(String(20), default="normal")  # strict/normal/relaxed
 
     # features
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
-    feat_calendar: Mapped[bool] = mapped_column(Boolean, default=True)
-    calendar_type: Mapped[str] = mapped_column(String(20), default="google")  # google/apple
     feat_send_if_empty: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # cleanup: one keep rule per line
+    keep_unsub: Mapped[str] = mapped_column(Text, default="", server_default="")
+    keep_delete: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 # mail account table
@@ -75,14 +76,22 @@ class MailAccount(Base):
 
 
 # columns that moved or were removed
-OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile")
+OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile",
+               "feat_calendar", "calendar_type", "sensitivity")
+
+# columns added later
+NEW_COLUMNS = ("keep_unsub", "keep_delete")
 
 
 # upgrade old database
 def _migrate():
-    old = set(OLD_COLUMNS) & {c["name"] for c in inspect(engine).get_columns("users")}
-    if not old:
-        return
+    have = {c["name"] for c in inspect(engine).get_columns("users")}
+    # add new columns
+    for name in NEW_COLUMNS:
+        if name not in have:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"))
+    old = set(OLD_COLUMNS) & have
     # copy single mailbox over
     if "imap_host" in old:
         with engine.begin() as conn:
