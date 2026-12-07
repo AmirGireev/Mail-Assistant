@@ -28,7 +28,7 @@ if __name__ == "__main__":
     with db.Session() as s:
         for u in s.query(db.User).filter_by(enabled=True).all():
             # skip users
-            if not (u.imap_host and notifier.is_configured(u)) or not is_due(u, now):
+            if not (any(a.ready for a in u.accounts) and notifier.is_configured(u)) or not is_due(u, now):
                 continue
             try:
                 text = pipeline.run_for_user(u)

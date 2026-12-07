@@ -12,7 +12,7 @@ DESCRIBE_PROMPT = "Describe this document in max 3 sentences. Include dates, amo
 # model names
 PROVIDERS = {
     "gemini": "Gemini Flash (free)",
-    "claude": "Claude Haiku 5.5 (paid, about cents per month)",
+    "claude": "Claude Haiku 5.5 (paid)",
 }
 
 # filter rules
@@ -176,7 +176,6 @@ Return JSON: {{"emails":[{{
   "important": bool,
   "sender_name": str,
   "one_sentence": str,            // what it is and what (if anything) the user must do
-  "needs_reply": bool,
   "event": null | {{"title": str, "start": "YYYY-MM-DDTHH:MM:SS", "end": "YYYY-MM-DDTHH:MM:SS or null",
                     "all_day": bool, "location": str}}   // only for real appointments/deadlines with a concrete date
 }}]}}
@@ -191,22 +190,3 @@ def short_summary(cl, important):
 Put every sentence on its own line. Mention what needs action first.
 No greeting, no bullet characters, no markdown headings.
 {lines}""")
-
-
-# writing style
-def build_style_profile(cl, samples):
-    return cl.text("Analyse these emails written by one person. Describe in 8 bullet points how they write: "
-                   "language, formality, greeting, sign-off, sentence length, typical phrases, emoji use, punctuation habits. "
-                   "Be concrete.\n\n" + "\n\n---\n\n".join(samples))
-
-
-# reply draft
-def write_draft(cl, style_profile, original_mail):
-    return cl.text(f"""Write a reply to this email, exactly in this writing style:
-{style_profile}
-
-Rules: same language as the original; short; do NOT invent facts, prices, dates or commitments;
-where information is missing write [PLEASE FILL IN]. Output only the email body, no subject.
-
-Original from {original_mail['from']}:
-{original_mail['body'][:3000]}""")

@@ -41,13 +41,12 @@ def _add_attachment_text(mails, cl):
 
 
 # build message
-def format_digest(u, important, drafts, cl):
+def format_digest(u, important, failed, cl):
     lines = ["📬 *Mail summary*", ""]
     if not important:
-        return "\n".join(lines + ["• Nothing important today 🎉"])
-
+        lines.append("• Nothing important today 🎉")
     # short mode
-    if u.summary_mode == "short":
+    elif u.summary_mode == "short":
         for sentence in ai.short_summary(cl, important).splitlines():
             if sentence.strip():
                 lines.append(_bullet(sentence, clean=True))
@@ -65,20 +64,44 @@ def format_digest(u, important, drafts, cl):
                 lines.append("   📅 Add to calendar:")
                 lines.append("   " + r["cal_link"])
 
-    # draft note
-    if drafts:
-        lines += ["", f"✍️ {drafts} reply draft(s) are waiting in your Drafts folder."]
+    # failed mailboxes
+    if failed:
+        lines += ["", "⚠️ Could not read: " + ", ".join(failed)]
     return "\n".join(lines)
 
 
+# read all mailboxes
+def _fetch_all(u, since):
+    mails, failed = [], []
+    ready = [a for a in u.accounts if a.ready]
+    for n, acc in enumerate(ready):
+        try:
+            m = imap_client.connect(acc.host, acc.port, acc.login, crypto.decrypt(acc.password_enc))
+            try:
+                found = imap_client.fetch_since(m, since)
+            finally:
+                m.logout()
+        except Exception as e:
+            print(f"{u.username}: mailbox {acc.login} failed: {e}")
+            failed.append(acc.login)
+            continue
+        # ids repeat across mailboxes
+        for mail in found:
+            mail["id"] = f"{n}-{mail['id']}"
+        mails += found
+    # all failed: do not report "nothing important"
+    if ready and len(failed) == len(ready):
+        raise RuntimeError("Could not read any mailbox: " + ", ".join(failed))
+    return mails, failed
+
+
 # full run
-def run_for_user(u, preview=False):
+def run_for_user(u):
     now = datetime.now(timezone.utc)
     since = u.last_run or now - timedelta(days=INTERVAL_DAYS[u.frequency])
 
     # read mails
-    m = imap_client.connect(u.imap_host, u.imap_port, u.imap_user, crypto.decrypt(u.imap_password_enc))
-    mails = imap_client.fetch_since(m, since)
+    mails, failed = _fetch_all(u, since)
     # drop noise
     mails = [mail for mail in mails if not ai.is_noise(mail)]
     cl = ai.get_provider(u)
@@ -92,7 +115,6 @@ def run_for_user(u, preview=False):
     for i in range(0, len(mails), BATCH_SIZE):
         results += ai.analyse_batch(cl, mails[i:i + BATCH_SIZE], u.sensitivity, now.date().isoformat())
         time.sleep(5)
-    by_id = {mail["id"]: mail for mail in mails}
     important = [r for r in results if r["important"]]
 
     # calendar links
@@ -101,25 +123,13 @@ def run_for_user(u, preview=False):
             if r.get("event"):
                 r["cal_link"] = calendar_links.event_link(u.calendar_type, r["event"])
 
-    # reply drafts
-    drafts = 0
-    if u.feat_drafts and u.style_profile and not preview:
-        for r in important:
-            if r["needs_reply"]:
-                orig = by_id[r["id"]]
-                body = ai.write_draft(cl, u.style_profile, orig)
-                imap_client.save_draft(m, imap_client.build_reply(orig["raw"], body, u.imap_user))
-                drafts += 1
-                time.sleep(4)
-
     # build text
-    text = format_digest(u, important, drafts, cl)
+    text = format_digest(u, important, failed, cl)
 
     # token log
     print(f"{u.username}: model={cl.name} tokens_in={cl.tokens_in} tokens_out={cl.tokens_out}")
 
     # skip empty
-    if not important and not u.feat_send_if_empty:
+    if not important and not u.feat_send_if_empty and not failed:
         text = None
-    m.logout()
     return text

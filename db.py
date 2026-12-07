@@ -1,7 +1,7 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text, create_engine
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 import config
 
@@ -20,11 +20,9 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True)
     password_hash: Mapped[str] = mapped_column(String(100))
 
-    # mailbox
-    imap_host: Mapped[str] = mapped_column(String(100), default="")
-    imap_port: Mapped[int] = mapped_column(Integer, default=993)
-    imap_user: Mapped[str] = mapped_column(String(200), default="")
-    imap_password_enc: Mapped[str] = mapped_column(Text, default="")
+    # mailboxes
+    accounts: Mapped[list["MailAccount"]] = relationship(
+        cascade="all, delete-orphan", order_by="MailAccount.id")
 
     # whatsapp
     wa_phone: Mapped[str] = mapped_column(String(30), default="")
@@ -54,13 +52,48 @@ class User(Base):
 
     # features
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
-    feat_drafts: Mapped[bool] = mapped_column(Boolean, default=False)
     feat_calendar: Mapped[bool] = mapped_column(Boolean, default=True)
     calendar_type: Mapped[str] = mapped_column(String(20), default="google")  # google/apple
     feat_send_if_empty: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    # writing style
-    style_profile: Mapped[str] = mapped_column(Text, default="")
+
+# mail account table
+class MailAccount(Base):
+    __tablename__ = "mail_accounts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(100), default="")
+    port: Mapped[int] = mapped_column(Integer, default=993)
+    login: Mapped[str] = mapped_column(String(200), default="")
+    password_enc: Mapped[str] = mapped_column(Text, default="")
+
+    # all details set
+    @property
+    def ready(self):
+        return bool(self.host and self.login and self.password_enc)
+
+
+# columns that moved or were removed
+OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile")
+
+
+# upgrade old database
+def _migrate():
+    old = set(OLD_COLUMNS) & {c["name"] for c in inspect(engine).get_columns("users")}
+    if not old:
+        return
+    # copy single mailbox over
+    if "imap_host" in old:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mail_accounts (user_id, host, port, login, password_enc) "
+                "SELECT id, imap_host, imap_port, imap_user, imap_password_enc FROM users "
+                "WHERE imap_host <> '' AND id NOT IN (SELECT user_id FROM mail_accounts)"))
+    # old columns would block new users (NOT NULL)
+    for name in old:
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE users DROP COLUMN {name}"))
 
 
 # database engine
@@ -71,3 +104,4 @@ Session = sessionmaker(engine)
 
 # create tables
 Base.metadata.create_all(engine)
+_migrate()

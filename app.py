@@ -71,7 +71,7 @@ STEP4B = """**Telegram (free, official)**
 
 # setup progress
 def mailbox_ready(u):
-    return bool(u.imap_host and u.imap_user and u.imap_password_enc)
+    return any(a.ready for a in u.accounts)
 
 
 # next run text
@@ -96,7 +96,7 @@ def show_status(u):
         st.warning("Setup is complete, but the assistant is **switched off**. Turn on the switch at the top right.")
     else:
         st.success(f"**All set.** You get a summary {schedule_text(u)}. "
-                   "Use the **5 · Test** tab to see one right now.")
+                   "Use the **4 · Test** tab to see one right now.")
 
 
 # password field
@@ -219,50 +219,67 @@ with db.Session() as s:
     # filled after the tabs
     status_box = st.container()
 
-    tab_mail, tab_notify, tab_set, tab_style, tab_prev = st.tabs(
-        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Writing style", "5 · Test"])
+    tab_mail, tab_notify, tab_set, tab_prev = st.tabs(
+        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Test"])
 
     # ---------------------------------------------------------- mailbox
     with tab_mail:
-        st.subheader("Connect your mailbox")
-        st.caption("**Required.** Choose your provider, create an app password (not your normal password) "
-                   "and enter it below.")
+        st.subheader("Connect your mailboxes")
+        st.caption("**Required.** Add one or more mailboxes. For each one choose the provider, "
+                   "create an app password (not your normal password) and enter it below.")
+        # always show one form
+        if not user.accounts:
+            user.accounts.append(db.MailAccount())
+            s.commit()
         names = list(PRESETS)
-        current = next((n for n in names if PRESETS[n] and PRESETS[n] == user.imap_host),
-                       "Other" if user.imap_host else names[0])
-        provider = st.selectbox("Email provider", names, index=names.index(current), key="provider")
-        if provider.startswith("Outlook"):
-            st.warning("Outlook.com / Hotmail no longer accept simple passwords over IMAP. "
-                       "This needs the optional OAuth step (Step 17).")
-        elif provider in HINTS:
-            st.info(f"**How to get the password:** {HINTS[provider]}")
+        for n, acc in enumerate(list(user.accounts), 1):
+            key = f"acc{acc.id}"
+            with st.expander(acc.login or f"Mailbox {n}", expanded=not acc.ready):
+                current = next((p for p in names if PRESETS[p] and PRESETS[p] == acc.host),
+                               "Other" if acc.host else names[0])
+                provider = st.selectbox("Email provider", names, index=names.index(current), key=f"{key}_provider")
+                if provider.startswith("Outlook"):
+                    st.warning("Outlook.com / Hotmail no longer accept simple passwords over IMAP. "
+                               "This needs the optional OAuth step (Step 17).")
+                elif provider in HINTS:
+                    st.info(f"**How to get the password:** {HINTS[provider]}")
 
-        # host choice
-        if provider == "Other":
-            host = st.text_input("IMAP host", value=user.imap_host)
-        else:
-            host = PRESETS[provider]
-        address = st.text_input("Email address / login", value=user.imap_user)
-        new_pw = secret_input("App password", user.imap_password_enc, "imap_pw")
+                # host choice
+                if provider == "Other":
+                    host = st.text_input("IMAP host", value=acc.host, key=f"{key}_host")
+                else:
+                    host = PRESETS[provider]
+                address = st.text_input("Email address / login", value=acc.login, key=f"{key}_login")
+                new_pw = secret_input("App password", acc.password_enc, f"{key}_pw")
 
-        # auto save
-        user.imap_port = 993
-        user.imap_user = address.strip()
-        if address.strip():
-            user.imap_host = host.strip()
-        autosave_secret(user, "imap_password_enc", new_pw)
+                # auto save
+                acc.port = 993
+                acc.login = address.strip()
+                if address.strip():
+                    acc.host = host.strip()
+                autosave_secret(acc, "password_enc", new_pw)
 
-        # check login
-        if mailbox_ready(user):
-            st.caption("✅ Mailbox details saved. Check that they work:")
-        if st.button("Test connection", disabled=not mailbox_ready(user)):
-            try:
-                with st.spinner("Connecting..."):
-                    imap_client.connect(user.imap_host, user.imap_port, user.imap_user,
-                                        crypto.decrypt(user.imap_password_enc)).logout()
-                st.success("Connection works ✅ Next: open the **2 · Notifications** tab.")
-            except Exception as e:
-                st.error(f"Could not connect: {e}")
+                # check login
+                if acc.ready:
+                    st.caption("✅ Mailbox details saved. Check that they work:")
+                test, remove = st.columns(2)
+                if test.button("Test connection", key=f"{key}_test", disabled=not acc.ready):
+                    try:
+                        with st.spinner("Connecting..."):
+                            imap_client.connect(acc.host, acc.port, acc.login,
+                                                crypto.decrypt(acc.password_enc)).logout()
+                        st.success("Connection works ✅ Next: open the **2 · Notifications** tab.")
+                    except Exception as e:
+                        st.error(f"Could not connect: {e}")
+                if len(user.accounts) > 1 and remove.button("Remove this mailbox", key=f"{key}_remove"):
+                    user.accounts.remove(acc)
+                    s.commit()
+                    st.rerun()
+
+        if st.button("➕ Add another mailbox"):
+            user.accounts.append(db.MailAccount())
+            s.commit()
+            st.rerun()
 
     # ---------------------------------------------------- notifications
     with tab_notify:
@@ -349,9 +366,6 @@ with db.Session() as s:
         st.divider()
         st.markdown("##### Extras")
         user.feat_attachments = st.toggle("Read attachments", value=user.feat_attachments)
-        user.feat_drafts = st.toggle("Write reply drafts in my style", value=user.feat_drafts)
-        if user.feat_drafts and not user.style_profile:
-            st.warning("Drafts need your writing style. Go to the '4 · Writing style' tab first.")
 
         # calendar choice
         user.feat_calendar = st.toggle("Calendar links", value=user.feat_calendar)
@@ -377,36 +391,11 @@ with db.Session() as s:
                     "Own Gemini API key (optional, otherwise the shared key is used)",
                     user.gemini_key_enc, "gk"))
 
-    # --------------------------------------------------- writing style
-    with tab_style:
-        st.subheader("Your writing style")
-        st.caption("**Optional.** Only needed if you turned on reply drafts in the Schedule tab.")
-        st.write("The assistant reads about 25 of your sent emails once and writes down how you write. "
-                 "You can correct the result below. Only this description is stored, not your emails.")
-        st.session_state.setdefault("style_text", user.style_profile)
-        # learn style
-        if st.button("Learn my style from my Sent folder", disabled=not mailbox_ready(user)):
-            try:
-                with st.spinner("Reading your sent mails..."):
-                    m = imap_client.connect(user.imap_host, user.imap_port, user.imap_user,
-                                            crypto.decrypt(user.imap_password_enc))
-                    samples = imap_client.sample_sent(m)
-                    m.logout()
-                    if len(samples) < 3:
-                        st.error("Found too few sent emails to learn from.")
-                    else:
-                        st.session_state["style_text"] = ai.build_style_profile(ai.get_provider(user), samples)
-                        st.success("Done. You can edit the text below, it is saved automatically.")
-            except Exception as e:
-                st.error(f"Could not learn your style: {e}")
-        st.text_area("My writing style (editable)", key="style_text", height=260)
-        user.style_profile = st.session_state["style_text"]
-
     # ----------------------------------------------------------- preview
     with tab_prev:
         st.subheader("Try it out")
         st.write("Creates a summary right now from the same time window the next real run would use. "
-                 "It does not use up that run and does not write any drafts.")
+                 "It does not use up that run.")
         setup_done = mailbox_ready(user) and notifier.is_configured(user)
         if not setup_done:
             st.warning("Finish steps 1 and 2 first.")
@@ -416,7 +405,7 @@ with db.Session() as s:
             s.commit()
             try:
                 with st.spinner("Reading and summarising your mails... this can take a minute"):
-                    text = pipeline.run_for_user(user, preview=True)
+                    text = pipeline.run_for_user(user)
                 if text:
                     with st.container(border=True):
                         st.markdown(text.replace("\n", "  \n"))
