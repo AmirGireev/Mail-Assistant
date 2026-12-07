@@ -50,9 +50,8 @@ class User(Base):
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
     feat_send_if_empty: Mapped[bool] = mapped_column(Boolean, default=False)
 
-    # cleanup: one keep rule per line
+    # unsubscribe: one keep rule per line
     keep_unsub: Mapped[str] = mapped_column(Text, default="", server_default="")
-    keep_delete: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 # mail account table
@@ -78,11 +77,12 @@ class MailAccount(Base):
 
 # columns that moved or were removed
 OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat_drafts", "style_profile",
-               "feat_calendar", "calendar_type", "sensitivity", "summary_mode")
+               "feat_calendar", "calendar_type", "sensitivity", "summary_mode",
+               "keep_delete")
 
 # columns added later
 NEW_COLUMNS = {
-    "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''"), ("keep_delete", "TEXT NOT NULL DEFAULT ''")],
+    "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''")],
     "mail_accounts": [("uni_mode", "BOOLEAN NOT NULL DEFAULT FALSE"), ("uni_keep", "TEXT NOT NULL DEFAULT ''")],
 }
 

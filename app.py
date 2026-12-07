@@ -3,6 +3,7 @@ from zoneinfo import available_timezones
 
 import bcrypt
 import streamlit as st
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 import ai
@@ -111,6 +112,13 @@ def autosave_secret(user, attr, value):
         setattr(user, attr, crypto.encrypt(value))
 
 
+# find user, case does not matter
+def find_user(s, name):
+    name = name.strip()
+    exact = s.query(db.User).filter_by(username=name).first()
+    return exact or s.query(db.User).filter(func.lower(db.User.username) == name.lower()).first()
+
+
 # login page
 def login_box():
     st.title("📬 Mail Assistant")
@@ -125,7 +133,7 @@ def login_box():
             go = st.form_submit_button("Log in")
         if go:
             with db.Session() as s:
-                row = s.query(db.User).filter_by(username=u.strip()).first()
+                row = find_user(s, u)
                 if row and bcrypt.checkpw(p.encode(), row.password_hash.encode()):
                     st.session_state.uid = row.id
                     st.rerun()
@@ -148,10 +156,15 @@ def login_box():
             else:
                 try:
                     with db.Session() as s:
-                        s.add(db.User(username=u.strip(),
-                                      password_hash=bcrypt.hashpw(p.encode(), bcrypt.gensalt()).decode()))
-                        s.commit()
-                    st.success("Account created, now log in.")
+                        taken = find_user(s, u) is not None
+                        if not taken:
+                            s.add(db.User(username=u.strip(),
+                                          password_hash=bcrypt.hashpw(p.encode(), bcrypt.gensalt()).decode()))
+                            s.commit()
+                    if taken:
+                        st.error("That username is taken")
+                    else:
+                        st.success("Account created, now log in.")
                 except IntegrityError:
                     st.error("That username is taken")
 
@@ -183,7 +196,7 @@ with db.Session() as s:
     status_box = st.container()
 
     tab_mail, tab_notify, tab_set, tab_clean, tab_prev = st.tabs(
-        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Cleanup", "5 · Test"])
+        ["1 · Mailbox", "2 · Notifications", "3 · Schedule", "4 · Unsubscribe", "5 · Test"])
 
     # ---------------------------------------------------------- mailbox
     with tab_mail:
@@ -353,13 +366,11 @@ with db.Session() as s:
                     "Own Gemini API key (optional, otherwise the shared key is used)",
                     user.gemini_key_enc, "gk"))
 
-    # ---------------------------------------------------------- cleanup
+    # ------------------------------------------------------- unsubscribe
     with tab_clean:
-        st.subheader("Clean up your inbox")
-        st.caption("**Optional.** Cancel newsletters and ads, and clear out useless mails. Nothing happens "
-                   "until you confirm. Deleted mails go to the trash folder, they are not erased for good.")
-        if msg := st.session_state.pop("clean_msg", None):
-            st.success(msg)
+        st.subheader("Unsubscribe from newsletters and ads")
+        st.caption("**Optional.** The assistant looks through your newest inbox mails for senders that offer "
+                   "an unsubscribe link and cancels them for you. Nothing happens until you click.")
         limit = st.number_input("How many of the newest inbox mails should be checked?",
                                 min_value=50, max_value=5000, value=500, step=50)
         if st.button("Scan my inbox", disabled=not mailbox_ready(user)):
@@ -371,15 +382,11 @@ with db.Session() as s:
                     try:
                         m = imap_client.connect(acc.host, acc.port, acc.login, crypto.decrypt(acc.password_enc))
                         try:
-                            rows = cleanup.scan_inbox(m, int(limit))
+                            found += cleanup.scan_inbox(m, int(limit))
                         finally:
                             m.logout()
                     except Exception as e:
                         errors.append(f"Could not read {acc.login}: {e}")
-                        continue
-                    for r in rows:
-                        r["acc"], r["login"] = acc.id, acc.login
-                    found += rows
             st.session_state.update(scan=found, scan_errors=errors, unsub_done=set(), unsub_result=[])
         for err in st.session_state.get("scan_errors", []):
             st.error(err)
@@ -387,87 +394,41 @@ with db.Session() as s:
         if scan is None:
             st.info("Click **Scan my inbox** first. It only reads headers (sender, subject), no mail text.")
 
-        col_unsub, col_del = st.columns(2)
-
-        # unsubscribe
-        with col_unsub:
-            st.markdown("##### 🔕 Unsubscribe")
-            st.caption("Cancels newsletters, ads and similar mailings via the unsubscribe link in the mails.")
-            user.keep_unsub = st.text_area(
-                "Keep these (one per line)", value=user.keep_unsub, height=110, key="keep_unsub",
-                placeholder="amazon\nuni-newsletter",
-                help="A sender or subject containing one of these words is NOT cancelled.")
-            if scan is not None:
-                done = st.session_state.get("unsub_done", set())
-                targets = [t for t in cleanup.unsub_targets(scan, cleanup.parse_rules(user.keep_unsub))
-                           if t["from"] not in done]
-                result = st.session_state.get("unsub_result", [])
-                failed = {r["from"]: r for r in result if not r["ok"]}
-                auto = [t for t in targets if t["method"] == "one-click" and t["from"] not in failed]
-                manual = []
-                for t in targets:
-                    if t not in auto:
-                        why = failed.get(t["from"], {}).get("info")
-                        how = f"link (automatic failed: {why})" if why else t["method"]
-                        manual.append({**t, "method": how})
-                st.write(f"**{len(targets)}** senders with an unsubscribe option: "
-                         f"{len(auto)} can be cancelled automatically, {len(manual)} need a click from you.")
-                if result and any(r["ok"] for r in result):
-                    st.success(f"Unsubscribed from {sum(r['ok'] for r in result)} senders.")
-                if auto:
-                    st.dataframe([{"Sender": t["from"], "Mails": t["count"]} for t in auto],
-                                 hide_index=True, width="stretch")
-                    if st.button(f"Unsubscribe from {len(auto)} senders"):
-                        with st.spinner("Unsubscribing..."):
-                            result = cleanup.unsubscribe_all(auto)
-                        st.session_state["unsub_result"] = result
-                        st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
-                        st.rerun()
-                if manual:
-                    st.caption("Open these yourself:")
-                    st.dataframe([{"Sender": t["from"], "How": t["method"], "Link": t["url"]} for t in manual[:50]],
-                                 hide_index=True, width="stretch",
-                                 column_config={"Link": st.column_config.LinkColumn("Link")})
-
-        # delete
-        with col_del:
-            st.markdown("##### 🗑️ Delete useless mails")
-            st.caption("Moves newsletters, ads, login codes and social-media notifications to the trash. "
-                       "Starred mails are never touched.")
-            user.keep_delete = st.text_area(
-                "Keep these (one per line)", value=user.keep_delete, height=110, key="keep_delete",
-                placeholder="invoice\nbank",
-                help="A sender or subject containing one of these words is NOT deleted.")
-            if scan is not None:
-                doomed = cleanup.delete_candidates(scan, cleanup.parse_rules(user.keep_delete))
-                st.write(f"**{len(doomed)}** of {len(scan)} scanned mails look useless.")
-                if doomed:
-                    st.dataframe([{"From": r["from"], "Subject": r["subject"], "Mailbox": r["login"]}
-                                  for r in doomed[:200]], hide_index=True, width="stretch")
-                    if len(doomed) > 200:
-                        st.caption("Only the first 200 are shown, all of them will be moved.")
-                    sure = st.checkbox(f"Yes, move these {len(doomed)} mails to the trash")
-                    if st.button("Move to trash", disabled=not sure):
-                        accounts = {a.id: a for a in user.accounts}
-                        moved, errors = set(), []
-                        with st.spinner("Moving..."):
-                            for acc_id in {r["acc"] for r in doomed}:
-                                acc, part = accounts.get(acc_id), [r for r in doomed if r["acc"] == acc_id]
-                                try:
-                                    m = imap_client.connect(acc.host, acc.port, acc.login,
-                                                            crypto.decrypt(acc.password_enc))
-                                    try:
-                                        cleanup.move_to_trash(m, part)
-                                    finally:
-                                        m.logout()
-                                    moved |= {(r["acc"], r["uid"]) for r in part}
-                                except Exception as e:
-                                    errors.append(f"{acc.login if acc else acc_id}: {e}")
-                        st.session_state["scan"] = [r for r in scan if (r["acc"], r["uid"]) not in moved]
-                        st.session_state["scan_errors"] = [f"Could not move mails of {e}" for e in errors]
-                        if moved:
-                            st.session_state["clean_msg"] = f"Moved {len(moved)} mails to the trash."
-                        st.rerun()
+        user.keep_unsub = st.text_area(
+            "Keep these (one per line)", value=user.keep_unsub, height=110, key="keep_unsub",
+            placeholder="amazon\nuni-newsletter",
+            help="A sender or subject containing one of these words is NOT cancelled.")
+        if scan is not None:
+            done = st.session_state.get("unsub_done", set())
+            targets = [t for t in cleanup.unsub_targets(scan, cleanup.parse_rules(user.keep_unsub))
+                       if t["from"] not in done]
+            result = st.session_state.get("unsub_result", [])
+            failed = {r["from"]: r for r in result if not r["ok"]}
+            auto = [t for t in targets if t["method"] == "one-click" and t["from"] not in failed]
+            manual = []
+            for t in targets:
+                if t not in auto:
+                    why = failed.get(t["from"], {}).get("info")
+                    how = f"link (automatic failed: {why})" if why else t["method"]
+                    manual.append({**t, "method": how})
+            st.write(f"**{len(targets)}** senders with an unsubscribe option: "
+                     f"{len(auto)} can be cancelled automatically, {len(manual)} need a click from you.")
+            if result and any(r["ok"] for r in result):
+                st.success(f"Unsubscribed from {sum(r['ok'] for r in result)} senders.")
+            if auto:
+                st.dataframe([{"Sender": t["from"], "Mails": t["count"]} for t in auto],
+                             hide_index=True, width="stretch")
+                if st.button(f"Unsubscribe from {len(auto)} senders"):
+                    with st.spinner("Unsubscribing..."):
+                        result = cleanup.unsubscribe_all(auto)
+                    st.session_state["unsub_result"] = result
+                    st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
+                    st.rerun()
+            if manual:
+                st.caption("Open these yourself:")
+                st.dataframe([{"Sender": t["from"], "How": t["method"], "Link": t["url"]} for t in manual[:50]],
+                             hide_index=True, width="stretch",
+                             column_config={"Link": st.column_config.LinkColumn("Link")})
 
     # ----------------------------------------------------------- preview
     with tab_prev:
