@@ -69,6 +69,7 @@ class MailAccount(Base):
     # university mail
     uni_mode: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     uni_keep: Mapped[str] = mapped_column(Text, default="", server_default="")  # one per line
+    uni_addrs: Mapped[str] = mapped_column(Text, default="", server_default="")  # own addresses, one per line
 
     # all details set
     @property
@@ -84,7 +85,8 @@ OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat
 # columns added later
 NEW_COLUMNS = {
     "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''"), ("last_scan", "TIMESTAMP WITH TIME ZONE")],
-    "mail_accounts": [("uni_mode", "BOOLEAN NOT NULL DEFAULT FALSE"), ("uni_keep", "TEXT NOT NULL DEFAULT ''")],
+    "mail_accounts": [("uni_mode", "BOOLEAN NOT NULL DEFAULT FALSE"), ("uni_keep", "TEXT NOT NULL DEFAULT ''"),
+                      ("uni_addrs", "TEXT NOT NULL DEFAULT ''")],
 }
 
 

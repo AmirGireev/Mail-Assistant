@@ -254,6 +254,12 @@ with db.Session() as s:
                             "Always keep (one per line)", value=acc.uni_keep, height=90, key=f"{key}_unikeep",
                             placeholder="pruefungsamt\nprof.name",
                             help="A sender or subject containing one of these words is always kept.")
+                        acc.uni_addrs = st.text_area(
+                            "My uni email addresses (one per line)", value=acc.uni_addrs, height=70,
+                            key=f"{key}_uniaddrs", placeholder="vorname.nachname@uni.de\ns012345@uni.de",
+                            help="Include aliases. Mails are kept only if one of these is in To or Cc, "
+                                 "so mass mails sent via a no-reply address are dropped. "
+                                 "Leave empty to let the app guess.")
                 else:
                     host = PRESETS[provider]
                     acc.uni_mode = False

@@ -75,7 +75,8 @@ def _fetch_all(u, since):
         # uni filter
         if acc.uni_mode:
             domain, rules = uni.uni_domain(acc.host), cleanup.parse_rules(acc.uni_keep)
-            verdicts = [(mail, uni.verdict(mail, domain, rules)) for mail in found]
+            mine = uni.parse_addrs(acc.uni_addrs)
+            verdicts = [(mail, uni.verdict(mail, domain, rules, mine)) for mail in found]
             found = [mail for mail, v in verdicts if v != "drop"]
             for mail, v in verdicts:
                 mail["keep"] = v == "keep"
