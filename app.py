@@ -1,5 +1,7 @@
 import secrets
-from zoneinfo import available_timezones
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dtime
+from zoneinfo import ZoneInfo, available_timezones
 
 import bcrypt
 import streamlit as st
@@ -366,12 +368,30 @@ with db.Session() as s:
     # ------------------------------------------------------- unsubscribe
     with tab_clean:
         st.subheader("Unsubscribe from newsletters and ads")
-        st.caption("**Optional.** The assistant looks through your newest inbox mails for senders that offer "
+        st.caption("**Optional.** The assistant looks through your inbox for senders that offer "
                    "an unsubscribe link and cancels them for you. Nothing happens until you click.")
-        limit = st.number_input("How many of the newest inbox mails should be checked?",
-                                min_value=50, max_value=5000, value=500, step=50)
+
+        # what to scan
+        tz = ZoneInfo(user.timezone)
+        last = user.last_scan
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        mode = st.radio("What should be scanned?", ["Since my last scan", "Since a date"], horizontal=True)
+        if mode == "Since my last scan":
+            since = last
+            if last:
+                st.caption(f"Your last scan was on {last.astimezone(tz):%d.%m.%Y at %H:%M}. "
+                           "Everything that arrived since then is scanned.")
+            else:
+                st.caption("You have not scanned yet, so the whole inbox is scanned (up to the maximum below).")
+        else:
+            day = st.date_input("Scan mails since", value=date.today() - timedelta(days=30), max_value=date.today())
+            since = datetime.combine(day, dtime.min, tzinfo=tz)
+        limit = st.number_input("Scan at most this many mails", min_value=1, max_value=5000, value=5000, step=100)
+
         if st.button("Scan my inbox", disabled=not mailbox_ready(user)):
-            found, errors = [], []
+            started = datetime.now(timezone.utc)
+            found, errors, cut = [], [], 0
             with st.spinner("Reading mail headers..."):
                 for acc in user.accounts:
                     if not acc.ready:
@@ -379,14 +399,28 @@ with db.Session() as s:
                     try:
                         m = imap_client.connect(acc.host, acc.port, acc.login, crypto.decrypt(acc.password_enc))
                         try:
-                            found += cleanup.scan_inbox(m, int(limit))
+                            rows, skipped = cleanup.scan_inbox(m, int(limit), since)
                         finally:
                             m.logout()
                     except Exception as e:
                         errors.append(f"Could not read {acc.login}: {e}")
+                        continue
+                    for r in rows:
+                        r["acc"] = acc.id
+                    found += rows
+                    cut += skipped
+            if cut:
+                errors.append(f"{cut} older mails were not scanned because of the maximum. "
+                              "The last-scan time was not moved. Scan again from a later date to cover the rest.")
+            # only a complete scan moves the last-scan time
+            if not errors:
+                user.last_scan = started
+                s.commit()
             st.session_state.update(scan=found, scan_errors=errors, unsub_done=set(), unsub_result=[])
         for err in st.session_state.get("scan_errors", []):
             st.error(err)
+        for level, text in st.session_state.pop("unsub_notes", []):
+            (st.success if level == "success" else st.error)(text)
         scan = st.session_state.get("scan")
         if scan is None:
             st.info("Click **Scan my inbox** first. It only reads headers (sender, subject), no mail text.")
@@ -431,9 +465,38 @@ with db.Session() as s:
                         user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
                         s.commit()
                         st.rerun()
-                if st.button(f"Unsubscribe from {len(auto)} senders", type="primary"):
+                delete = st.checkbox("Also delete all mails from these senders (moves them to the trash)",
+                                     key="unsub_delete")
+                label = f"Unsubscribe from {len(auto)} senders" + (" and delete their mails" if delete else "")
+                if st.button(label, type="primary"):
                     with st.spinner("Unsubscribing..."):
                         result = cleanup.unsubscribe_all(auto)
+                    notes = []
+                    # only for senders that really accepted the unsubscribe
+                    if delete:
+                        by_acc = {}
+                        for r in result:
+                            if r["ok"]:
+                                for acc_id in r["accs"]:
+                                    by_acc.setdefault(acc_id, []).append(r["key"])
+                        accounts = {a.id: a for a in user.accounts}
+                        moved = 0
+                        with st.spinner("Moving mails to the trash..."):
+                            for acc_id, addrs in by_acc.items():
+                                acc = accounts.get(acc_id)
+                                if acc is None:
+                                    continue
+                                try:
+                                    m = imap_client.connect(acc.host, acc.port, acc.login,
+                                                            crypto.decrypt(acc.password_enc))
+                                    try:
+                                        moved += cleanup.trash_from_senders(m, addrs)
+                                    finally:
+                                        m.logout()
+                                except Exception as e:
+                                    notes.append(("error", f"Could not move mails of {acc.login}: {e}"))
+                        notes.append(("success", f"Moved {moved} mails to the trash."))
+                    st.session_state["unsub_notes"] = notes
                     st.session_state["unsub_result"] = result
                     st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
                     st.rerun()

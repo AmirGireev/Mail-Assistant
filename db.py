@@ -45,6 +45,7 @@ class User(Base):
     send_weekday: Mapped[int] = mapped_column(Integer, default=0)  # 0 = Monday
     timezone: Mapped[str] = mapped_column(String(50), default="Europe/Berlin")
     last_run: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_scan: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # unsubscribe scan
 
     # features
     feat_attachments: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -82,7 +83,7 @@ OLD_COLUMNS = ("imap_host", "imap_port", "imap_user", "imap_password_enc", "feat
 
 # columns added later
 NEW_COLUMNS = {
-    "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''")],
+    "users": [("keep_unsub", "TEXT NOT NULL DEFAULT ''"), ("last_scan", "TIMESTAMP WITH TIME ZONE")],
     "mail_accounts": [("uni_mode", "BOOLEAN NOT NULL DEFAULT FALSE"), ("uni_keep", "TEXT NOT NULL DEFAULT ''")],
 }
 
