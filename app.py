@@ -232,9 +232,6 @@ with db.Session() as s:
                         "Uni mail", value=acc.uni_mode, key=f"{key}_uni",
                         help="Only important university mails get through.")
                     if acc.uni_mode:
-                        st.caption("Always kept: Moodle mails, no-reply mails of your university and mails sent "
-                                   "only to you. Mass mails of your university (e.g. to a student list) are "
-                                   "dropped. Mails from outside the university are sorted by the AI as usual.")
                         acc.uni_keep = st.text_area(
                             "Always keep (one per line)", value=acc.uni_keep, height=90, key=f"{key}_unikeep",
                             placeholder="pruefungsamt\nprof.name",
@@ -394,14 +391,21 @@ with db.Session() as s:
         if scan is None:
             st.info("Click **Scan my inbox** first. It only reads headers (sender, subject), no mail text.")
 
-        user.keep_unsub = st.text_area(
-            "Keep these (one per line)", value=user.keep_unsub, height=110, key="keep_unsub",
-            placeholder="amazon\nuni-newsletter",
-            help="A sender or subject containing one of these words is NOT cancelled.")
+        # senders the user wants to keep, saved
+        rules = cleanup.parse_rules(user.keep_unsub)
+        if rules:
+            with st.expander(f"Kept senders ({len(rules)})"):
+                for rule in rules:
+                    name, btn = st.columns([5, 1])
+                    name.text(rule)
+                    if btn.button("Remove", key=f"unkeep_{rule}"):
+                        user.keep_unsub = cleanup.remove_rule(user.keep_unsub, rule)
+                        s.commit()
+                        st.rerun()
+
         if scan is not None:
             done = st.session_state.get("unsub_done", set())
-            targets = [t for t in cleanup.unsub_targets(scan, cleanup.parse_rules(user.keep_unsub))
-                       if t["from"] not in done]
+            targets = [t for t in cleanup.unsub_targets(scan, rules) if t["from"] not in done]
             result = st.session_state.get("unsub_result", [])
             failed = {r["from"]: r for r in result if not r["ok"]}
             auto = [t for t in targets if t["method"] == "one-click" and t["from"] not in failed]
@@ -415,20 +419,36 @@ with db.Session() as s:
                      f"{len(auto)} can be cancelled automatically, {len(manual)} need a click from you.")
             if result and any(r["ok"] for r in result):
                 st.success(f"Unsubscribed from {sum(r['ok'] for r in result)} senders.")
+
+            # automatic: one row per sender, Keep takes it out of the list for good
             if auto:
-                st.dataframe([{"Sender": t["from"], "Mails": t["count"]} for t in auto],
-                             hide_index=True, width="stretch")
-                if st.button(f"Unsubscribe from {len(auto)} senders"):
+                st.caption("Click **Keep** next to a sender you want to stay subscribed to.")
+                for t in auto:
+                    name, count, keep = st.columns([5, 1, 1])
+                    name.text(t["from"])
+                    count.caption(f"{t['count']} mails")
+                    if keep.button("Keep", key=f"keep_{t['key']}"):
+                        user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
+                        s.commit()
+                        st.rerun()
+                if st.button(f"Unsubscribe from {len(auto)} senders", type="primary"):
                     with st.spinner("Unsubscribing..."):
                         result = cleanup.unsubscribe_all(auto)
                     st.session_state["unsub_result"] = result
                     st.session_state["unsub_done"] = done | {r["from"] for r in result if r["ok"]}
                     st.rerun()
+
+            # manual: open the link yourself
             if manual:
                 st.caption("Open these yourself:")
-                st.dataframe([{"Sender": t["from"], "How": t["method"], "Link": t["url"]} for t in manual[:50]],
-                             hide_index=True, width="stretch",
-                             column_config={"Link": st.column_config.LinkColumn("Link")})
+                for t in manual[:50]:
+                    name, link, keep = st.columns([5, 1, 1])
+                    name.text(f"{t['from']} ({t['method']})")
+                    link.link_button("Open", t["url"])
+                    if keep.button("Keep", key=f"keep_{t['key']}"):
+                        user.keep_unsub = cleanup.add_rule(user.keep_unsub, t["key"])
+                        s.commit()
+                        st.rerun()
 
     # ----------------------------------------------------------- preview
     with tab_prev:

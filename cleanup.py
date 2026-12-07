@@ -22,6 +22,18 @@ def parse_rules(text):
     return [line.strip().lower() for line in (text or "").splitlines() if line.strip()]
 
 
+# add a rule to the saved text
+def add_rule(text, rule):
+    rules = parse_rules(text)
+    rule = rule.strip().lower()
+    return "\n".join(rules if rule in rules else rules + [rule])
+
+
+# remove a rule from the saved text
+def remove_rule(text, rule):
+    return "\n".join(r for r in parse_rules(text) if r != rule.strip().lower())
+
+
 # matches a keep rule
 def is_kept(row, rules):
     hay = (row["from"] + " " + row["subject"]).lower()
@@ -66,7 +78,8 @@ def unsub_targets(rows, rules):
     for r in sorted(rows, key=lambda r: r["date"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
         if not (r["https"] or r["mailto"]):
             continue
-        g = groups.setdefault(r["addr"] or r["from"], {"from": r["from"], "count": 0, "kept": False, "row": None})
+        key = r["addr"] or r["from"]
+        g = groups.setdefault(key, {"key": key, "from": r["from"], "count": 0, "kept": False, "row": None})
         g["count"] += 1
         g["kept"] = g["kept"] or is_kept(r, rules)
         # prefer one-click, then link, then mailto
@@ -78,7 +91,7 @@ def unsub_targets(rows, rules):
             continue
         r = g["row"]
         method = "one-click" if r["one_click"] and r["https"] else "link" if r["https"] else "mailto"
-        targets.append({"from": g["from"], "count": g["count"], "method": method,
+        targets.append({"key": g["key"], "from": g["from"], "count": g["count"], "method": method,
                         "url": r["https"][0] if r["https"] else r["mailto"][0]})
     return sorted(targets, key=lambda t: -t["count"])
 
